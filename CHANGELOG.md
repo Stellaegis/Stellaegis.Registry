@@ -25,6 +25,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   factor —, without waiting for an event: replayed on the example, the subscription to the password cut, the former
   refresh token is refused and the former access token lives to its expiration; a refresh token issued before is
   refused once, and the application goes back through the authorization without a page.
+- **The example host on `Stellaegis.Issuer` 5.6.0**, on OpenIddict 7.10.1, whose security fixes it takes, and with
+  it `Microsoft.Bcl.Cryptography` 10.0.16 in place of the vulnerable 10.0.2 (GHSA-jhxf-6qff-p2jg). **Npgsql 10.0.4**,
+  which that version asks for: the next version of this package depends on it.
 
 ## [7.1.2] — 2026-11-16
 

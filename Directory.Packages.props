@@ -14,15 +14,15 @@
     <PackageVersion Include="Stellaegis.Identity.PostgreSQL" Version="9.2.0" />
     <PackageVersion Include="Stellaegis.Identity.AspNetCore" Version="9.2.0" />
     <PackageVersion Include="Stellaegis.Identity.Server" Version="9.2.0" />
-    <PackageVersion Include="Stellaegis.Issuer" Version="5.5.0" />
-    <PackageVersion Include="Stellaegis.Issuer.PostgreSQL" Version="5.5.0" />
-    <PackageVersion Include="Stellaegis.Issuer.Client" Version="5.5.0" />
-    <PackageVersion Include="Stellaegis.Issuer.Server" Version="5.5.0" />
+    <PackageVersion Include="Stellaegis.Issuer" Version="5.6.0" />
+    <PackageVersion Include="Stellaegis.Issuer.PostgreSQL" Version="5.6.0" />
+    <PackageVersion Include="Stellaegis.Issuer.Client" Version="5.6.0" />
+    <PackageVersion Include="Stellaegis.Issuer.Server" Version="5.6.0" />
     <PackageVersion Include="Stellaegis.Access" Version="6.1.2" />
     <PackageVersion Include="Stellaegis.Access.PostgreSQL" Version="6.1.2" />
     <PackageVersion Include="Stellaegis.Access.AspNetCore" Version="6.1.2" />
     <!-- PostgreSQL -->
-    <PackageVersion Include="Npgsql" Version="10.0.3" />
+    <PackageVersion Include="Npgsql" Version="10.0.4" />
     <!-- SQL Server -->
     <PackageVersion Include="Microsoft.Data.SqlClient" Version="7.1.2" />
     <!-- Pinned above what Microsoft.Data.SqlClient brings, 9.0.x: CVE-2026-84008, fixed in 10.0.13 -->
