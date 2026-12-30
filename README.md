@@ -202,7 +202,7 @@ enters none by itself.
 | Role | What it is for |
 | --- | --- |
 | `super_admin` | what the four others do, what cannot be undone — deleting an account, terminating a compartment, rescuing an ownership, writing the clients of the issuer —, and every role to assign |
-| `security_manager` | the accounts, the sessions, the operators, the acts to validate; assigns every compartment role, and the platform roles of the base but `super_admin` |
+| `security_manager` | the accounts, the sessions, the operators, the acts to validate, with the roles and the catalogue read; assigns every compartment role, and the platform roles of the base but `super_admin` |
 | `compartment_manager` | the compartments, their owner, their members, their invitations; assigns every compartment role |
 | `application_manager` | the roles and what they hold, the catalogue; reads the clients of the issuer |
 | `support` | reads |

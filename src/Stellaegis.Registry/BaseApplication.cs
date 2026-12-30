@@ -55,7 +55,7 @@ public static class PlatformRoles
     [
         "users.read", "users.create", "users.block", "users.recover", "security.read", "tokens.read", "tokens.revoke",
         "directory.read", "directory.deactivate", "operators.read", "operators.grant", "operators.revoke",
-        "validations.decide", "roles.read", "memberships.read", "compartments.read",
+        "validations.decide", "roles.read", "catalog.read", "memberships.read", "compartments.read",
     ];
 
     private static readonly string[] CompartmentOperations =

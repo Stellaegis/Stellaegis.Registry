@@ -132,6 +132,8 @@ public sealed class ApplicationManifestTests
         Assert.Equal(["ownership.transfer"], RegistryOperations.All.Select(operation => operation.Identity).Except(held));
         // Two people can always validate for one another: the security manager decides, and is not the super administrator's to replace.
         Assert.Contains("validations.decide", PlatformRoles.OperationsOf(PlatformRoles.SecurityManager));
+        // Who decides on a role reads what it holds, and the names of the applications it holds it in.
+        Assert.Subset(PlatformRoles.OperationsOf(PlatformRoles.SecurityManager).ToHashSet(), new HashSet<string> { "roles.read", "catalog.read" });
         Assert.False(manifest.Roles[1].Assignable!.Roles.Contains(PlatformRoles.SuperAdmin) || manifest.Roles[1].Assignable!.AllPlatform);
         Assert.Throws<ArgumentException>(() => PlatformRoles.OperationsOf("root"));
     }
