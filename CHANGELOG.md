@@ -5,7 +5,7 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [8.0.0] — Unreleased
+## [8.0.0] — 2026-12-30
 
 Several applications share one base, and a right is an operation in one of them. Each application declares itself by a
 manifest the installation records; the base is one, with five platform roles ready. An operator is invited like anyone,
@@ -53,7 +53,7 @@ once a second person has decided. Runs on `Stellaegis.Primitives` 6.2.0; hands i
   refused once, and the application goes back through the authorization without a page.
 - **The example host on `Stellaegis.Issuer` 5.6.0**, on OpenIddict 7.10.1, whose security fixes it takes, and with
   it `Microsoft.Bcl.Cryptography` 10.0.16 in place of the vulnerable 10.0.2 (GHSA-jhxf-6qff-p2jg). **Npgsql 10.0.4**,
-  which that version asks for: this version depends on it.
+  which that version asks for: this version depends on it, and on **Microsoft.Extensions 10.0.16**.
 
 ### Removed
 
