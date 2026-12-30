@@ -8,7 +8,7 @@
     <PackageVersion Include="Stellaegis.Primitives.Hosting" Version="6.2.0-preview.1" />
     <PackageVersion Include="Stellaegis.Primitives.Data" Version="6.2.0-preview.1" />
     <PackageVersion Include="Stellaegis.Primitives.AspNetCore" Version="6.2.0-preview.1" />
-    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.16" />
     <!-- The rest of the base, for the example host under samples/; the registry references none of them, the composition package Stellaegis.Identity alone -->
     <PackageVersion Include="Stellaegis.Identity" Version="9.2.0" />
     <PackageVersion Include="Stellaegis.Identity.PostgreSQL" Version="9.2.0" />
@@ -26,7 +26,7 @@
     <!-- SQL Server -->
     <PackageVersion Include="Microsoft.Data.SqlClient" Version="7.1.2" />
     <!-- Pinned above what Microsoft.Data.SqlClient brings, 9.0.x: CVE-2026-84008, fixed in 10.0.13 -->
-    <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="10.0.15" />
+    <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
     <!-- Testing -->
     <PackageVersion Include="xunit.v3" Version="4.0.3" />
     <PackageVersion Include="Microsoft.AspNetCore.TestHost" Version="10.0.15" />
