@@ -34,16 +34,16 @@ public abstract class ProjectionTestsBase
         host.Sink.Clear();
 
         Assert.True((await host.Memberships.AssignRoleAsync(Jane, Acme, "reader", By, Ct)).IsSuccess);
-        Assert.Equal(["invoices.read", "items.read"], host.Sink.Last(RightsSinkCallKind.ReplaceUserGrants)!.Values);
+        Assert.Equal(Base("invoices.read", "items.read"), host.Sink.Last(RightsSinkCallKind.ReplaceUserGrants)!.Values);
 
         Assert.True((await host.Memberships.AssignRoleAsync(Jane, Acme, "accountant", By, Ct)).IsSuccess);
         var last = host.Sink.Last(RightsSinkCallKind.ReplaceUserGrants)!;
         Assert.Equal(Acme, last.Compartment);
-        Assert.Equal(["invoices.issue", "invoices.read", "items.read"], last.Values);
+        Assert.Equal(Base("invoices.issue", "invoices.read", "items.read"), last.Values);
         Assert.Contains(host.Events.Events, e => e is RightsChangedEvent { Subject: var s, Compartment: var c } && s == Jane && c == Acme);
 
         Assert.True((await host.Memberships.UnassignRoleAsync(Jane, Acme, "reader", By, Ct)).IsSuccess);
-        Assert.Equal(["invoices.issue", "invoices.read"], host.Sink.Last(RightsSinkCallKind.ReplaceUserGrants)!.Values);
+        Assert.Equal(Base("invoices.issue", "invoices.read"), host.Sink.Last(RightsSinkCallKind.ReplaceUserGrants)!.Values);
     }
 
     [Fact]
@@ -65,13 +65,13 @@ public abstract class ProjectionTestsBase
     {
         using var host = await CreateHost().InstalledAsync(Ct);
         Assert.True((await host.Operators.AssignAsync(Jane, "super_admin", By, Ct)).IsSuccess);
-        Assert.Equal(["compartments.create", "items.purge"], host.Sink.Last(RightsSinkCallKind.ReplaceAdminGrants)!.Values);
+        Assert.Equal(Base("compartments.create", "items.purge"), host.Sink.Last(RightsSinkCallKind.ReplaceAdminGrants)!.Values);
 
         var inventoryWithoutPurge = ModuleDeclaration.Compartmented<InventoryModuleAgain>().WithOperations(ItemsRead, ItemsWrite);
-        await host.Catalog.RecordAsync([inventoryWithoutPurge], Ct);
+        Assert.True((await host.InstallAsync(OfBase([inventoryWithoutPurge, Billing, RegistryModule.Declaration], Reader, Accountant, SuperAdmin with { Operations = [RegistryOperations.CompartmentsCreate] }) with { Version = "1.1.0" }, Ct)).IsSuccess);
 
-        Assert.Equal(["compartments.create"], host.Sink.Last(RightsSinkCallKind.ReplaceAdminGrants)!.Values);
-        Assert.DoesNotContain("items.purge", (await host.Roles.GetAsync("super_admin", Ct)).Value.Operations);
+        Assert.Equal(Base("compartments.create"), host.Sink.Last(RightsSinkCallKind.ReplaceAdminGrants)!.Values);
+        Assert.DoesNotContain("items.purge", (await host.Roles.GetAsync("super_admin", Ct)).Value.Operations());
     }
 
     [Fact]
@@ -82,7 +82,7 @@ public abstract class ProjectionTestsBase
         Assert.True((await host.Operators.AssignAsync(Jane, "super_admin", By, Ct)).IsSuccess);
 
         var call = Assert.Single(host.Sink.Calls);
-        Assert.Equal(new RightsSinkCall(RightsSinkCallKind.ReplaceAdminGrants, Jane, null, ["compartments.create", "items.purge"]), call);
+        Assert.Equal(new RightsSinkCall(RightsSinkCallKind.ReplaceAdminGrants, Jane, null, Base("compartments.create", "items.purge")), call);
         Assert.Equal(["super_admin"], await host.Operators.ListRolesAsync(Jane, Ct));
 
         Assert.True((await host.Operators.UnassignAsync(Jane, "super_admin", By, Ct)).IsSuccess);
@@ -102,21 +102,21 @@ public abstract class ProjectionTestsBase
         await host.Memberships.AssignRoleAsync(John, Globex, "accountant", By, Ct);
         host.Sink.Clear();
 
-        Assert.True((await host.Roles.UpdateAsync("reader", new RoleDefinition(RoleCategory.Business, "Reader", [ItemsRead.Identity]), By, Ct)).IsSuccess);
+        Assert.True((await host.Roles.UpdateAsync("reader", new RoleDefinition(RoleCategory.Business, "Reader", [On(ItemsRead)]), By, Ct)).IsSuccess);
 
         var calls = host.Sink.Calls.Where(c => c.Kind == RightsSinkCallKind.ReplaceUserGrants).ToList();
         Assert.Equal(2, calls.Count);
-        Assert.Equal(["items.read"], calls.Single(c => c.Subject == Jane).Values);
-        Assert.Equal(["invoices.issue", "invoices.read", "items.read"], calls.Single(c => c.Subject == John).Values);
+        Assert.Equal(Base("items.read"), calls.Single(c => c.Subject == Jane).Values);
+        Assert.Equal(Base("invoices.issue", "invoices.read", "items.read"), calls.Single(c => c.Subject == John).Values);
 
         // Re-declaring the role as it was declared puts invoices.read back, for both.
         host.Sink.Clear();
-        Assert.True((await host.Roles.DeclareAsync([Reader], By, Ct)).IsSuccess);
-        Assert.Equal(["invoices.read", "items.read"], host.Sink.Calls.Single(c => c.Subject == Jane).Values);
+        Assert.True((await host.InstallAsync(Installed, Ct)).IsSuccess);
+        Assert.Equal(Base("invoices.read", "items.read"), host.Sink.Calls.Single(c => c.Subject == Jane).Values);
 
         // Declaring it again, unchanged, projects nothing.
         host.Sink.Clear();
-        Assert.True((await host.Roles.DeclareAsync([Reader], By, Ct)).IsSuccess);
+        Assert.True((await host.InstallAsync(Installed, Ct)).IsSuccess);
         Assert.Empty(host.Sink.Calls);
     }
 
@@ -127,9 +127,9 @@ public abstract class ProjectionTestsBase
         await host.Operators.AssignAsync(Jane, "super_admin", By, Ct);
         host.Sink.Clear();
 
-        Assert.True((await host.Roles.UpdateAsync("super_admin", new RoleDefinition(RoleCategory.Administration, "Platform administrator", [ItemsPurge.Identity], AssignableRoles.Every(CompartmentRoleSelector.All, allPlatform: true)), By, Ct)).IsSuccess);
+        Assert.True((await host.Roles.UpdateAsync("super_admin", new RoleDefinition(RoleCategory.Administration, "Platform administrator", [On(ItemsPurge)], AssignableRoles.Every(CompartmentRoleSelector.All, allPlatform: true)), By, Ct)).IsSuccess);
 
-        Assert.Equal(new RightsSinkCall(RightsSinkCallKind.ReplaceAdminGrants, Jane, null, ["items.purge"]), Assert.Single(host.Sink.Calls));
+        Assert.Equal(new RightsSinkCall(RightsSinkCallKind.ReplaceAdminGrants, Jane, null, Base("items.purge")), Assert.Single(host.Sink.Calls));
     }
 
     [Fact]
@@ -149,8 +149,8 @@ public abstract class ProjectionTestsBase
         host.Sink.Clear();
         Assert.True((await host.Users.ReactivateAsync(Jane, By, Ct)).IsSuccess);
         Assert.Equal(["acme"], host.Sink.Last(RightsSinkCallKind.ReplaceMemberships)!.Values);
-        Assert.Equal(["invoices.read", "items.read"], host.Sink.Last(RightsSinkCallKind.ReplaceUserGrants)!.Values);
-        Assert.Equal(["compartments.create", "items.purge"], host.Sink.Last(RightsSinkCallKind.ReplaceAdminGrants)!.Values);
+        Assert.Equal(Base("invoices.read", "items.read"), host.Sink.Last(RightsSinkCallKind.ReplaceUserGrants)!.Values);
+        Assert.Equal(Base("compartments.create", "items.purge"), host.Sink.Last(RightsSinkCallKind.ReplaceAdminGrants)!.Values);
         Assert.Contains(host.Events.Events, e => e is UserChangedEvent { Status: UserStatus.Active, Subject: var s } && s == Jane);
     }
 
@@ -192,7 +192,7 @@ public abstract class ProjectionTestsBase
         host.Sink.Clear();
         Assert.True((await host.Compartments.ResumeAsync(Acme, By, Ct)).IsSuccess);
         Assert.Equal(["acme"], host.Sink.Last(RightsSinkCallKind.ReplaceMemberships)!.Values);
-        Assert.Equal(["invoices.issue", "invoices.read", "items.read"], host.Sink.Last(RightsSinkCallKind.ReplaceUserGrants)!.Values);
+        Assert.Equal(Base("invoices.issue", "invoices.read", "items.read"), host.Sink.Last(RightsSinkCallKind.ReplaceUserGrants)!.Values);
     }
 
     [Fact]

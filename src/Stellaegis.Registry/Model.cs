@@ -63,20 +63,20 @@ public static class RegistryRoles
 {
     /// <summary>
     /// The role of the owner of a compartment, <c>owner</c>: an administration role whose assignable list covers every
-    /// compartment role, whatever its declaration says. The registry creates it; the application may declare it to give
-    /// it its display name and its operations. It is seated and transferred with the ownership, never
-    /// assigned nor unassigned.
+    /// compartment role. The registry creates it; it is one for all the applications, each giving it operations of its
+    /// own (<see cref="ApplicationManifest.Owner"/>). It is seated and transferred with the ownership, never assigned nor
+    /// unassigned.
     /// </summary>
     public const string Owner = "owner";
 
     /// <summary>How long a transfer of ownership waits for its recipient: seven days.</summary>
     public static readonly TimeSpan TransferLifetime = TimeSpan.FromDays(7);
 
-    /// <summary>What the role of the owner always is, whatever else a declaration gives it.</summary>
+    /// <summary>What the role of the owner always is, whatever else a definition gives it.</summary>
     internal static RoleDefinition OwnerDefinition(RoleDefinition? declared) => new(
         RoleCategory.Administration,
         declared?.DisplayName ?? "Owner",
-        declared?.Operations ?? [],
+        declared?.Permissions ?? [],
         AssignableRoles.Every(CompartmentRoleSelector.All));
 }
 
@@ -102,28 +102,34 @@ public enum UserStatus
 public sealed record UserRecord(string Subject, string Email, string DisplayName, UserStatus Status, Audit Audit);
 
 /// <summary>
-/// An operation of the catalogue: what can be granted, as a module declared it. The catalogue is written by the
-/// installation from the declarations of the modules, never by hand.
+/// An operation of the catalogue: what can be granted, as a module of an application declared it. The catalogue is
+/// written by the installation from the manifests of the applications (<see cref="IApplications"/>), never by hand.
 /// </summary>
+/// <param name="Application">The code of the application that mounts the module; two that mount it have an entry each.</param>
 /// <param name="Module">The module that declares it.</param>
 /// <param name="Operation">Its identity, <c>target.name</c>.</param>
 /// <param name="Kind">What it does to the data.</param>
 /// <param name="DeclaredSecondFactor">Whether the module declares it requires a second factor (<see cref="Primitives.Operation.RequiresSecondFactor"/>).</param>
 /// <param name="HardenedSecondFactor">Whether the installation made it require one, beyond its declaration — never the reverse.</param>
-public sealed record CatalogEntry(string Module, string Operation, OperationKind Kind, bool DeclaredSecondFactor = false, bool HardenedSecondFactor = false)
+public sealed record CatalogEntry(string Application, string Module, string Operation, OperationKind Kind, bool DeclaredSecondFactor = false, bool HardenedSecondFactor = false)
 {
+    /// <summary>What a role holds: the operation, in its application.</summary>
+    public Permission Permission => Primitives.Permission.TryOf(Application, Operation, out var permission)
+        ? permission
+        : throw new InvalidOperationException($"'{Application}:{Operation}' is not a permission: {Primitives.Permission.Rule}.");
+
     /// <summary>Whether exercising it requires a session whose person used a second factor: declared so, or hardened.</summary>
     public bool RequiresSecondFactor => DeclaredSecondFactor || HardenedSecondFactor;
 }
 
 /// <summary>
-/// An operation granted, as the registry hands it to the decision point: its identity, and whether exercising it
-/// requires a session whose person used a second factor — sensitive in itself in a compartment, always in the shared
+/// A permission granted, as the registry hands it to the decision point: an operation in an application, and whether
+/// exercising it requires a session whose person used a second factor — sensitive in itself in a compartment, always in the shared
 /// space, where every operation administers.
 /// </summary>
-/// <param name="Operation">Its identity, <c>target.name</c>.</param>
+/// <param name="Permission">The operation, in its application.</param>
 /// <param name="RequiresSecondFactor">Whether the decision point refuses it to a session without a second factor in its <c>amr</c>.</param>
-public sealed record OperationGrant(string Operation, bool RequiresSecondFactor);
+public sealed record PermissionGrant(Permission Permission, bool RequiresSecondFactor);
 
 /// <summary>The two scopes of a role, the two parallel models of the registry, never mixed.</summary>
 public enum RoleScope
@@ -201,46 +207,53 @@ public sealed record AssignableRoles(CompartmentRoleSelector Compartment, bool A
            && Roles.ToHashSet(StringComparer.Ordinal).SetEquals(other.Roles);
 }
 
-/// <summary>A role: a name and a set of operations of the catalogue, in one scope.</summary>
-/// <param name="Name">Its name, an identifier: <c>super_admin</c>, <c>tenant_administrator</c>.</param>
+/// <summary>A role: a name and a set of operations of the catalogue, of one application or of several, in one scope.</summary>
+/// <param name="Name">
+/// Its name, an identifier, unique across the applications: <c>super_admin</c>; <c>invoicing_clerk</c> for the role
+/// <c>clerk</c> that <c>invoicing</c> declares.
+/// </param>
 /// <param name="Scope">Where it is held.</param>
 /// <param name="Category">What it is for: administration or business.</param>
 /// <param name="DisplayName">What people call it.</param>
-/// <param name="Declared">Whether the application declares it in code: the installation re-applies it, and it cannot be deleted.</param>
-/// <param name="Operations">The identities of its operations, each in the catalogue.</param>
+/// <param name="Declared">Whether an application declares it: the installation re-applies it, and it cannot be deleted.</param>
+/// <param name="Permissions">Its operations, each in its application and in the catalogue.</param>
 /// <param name="Assignable">The roles it lets its holder assign.</param>
 /// <param name="Audit">Who created it — the installation, for a declared role — and who last changed it, and when.</param>
+/// <param name="Application">
+/// The application that declares it, or that declared it: no longer declared, it stays with its holders until someone
+/// deletes it. <see langword="null"/> for a role made by hand, and for the role of the owner, which is every application's.
+/// </param>
 /// <remarks>
 /// A role requires no second factor of its own: a role is powerful only by some of its operations, and the requirement
 /// belongs to the elementary operation (<see cref="Operation.RequiresSecondFactor"/>, <see cref="CatalogEntry"/>).
 /// </remarks>
 public sealed record Role(
-    string Name, RoleScope Scope, RoleCategory Category, string DisplayName, bool Declared, IReadOnlyCollection<string> Operations,
-    AssignableRoles Assignable, Audit Audit);
+    string Name, RoleScope Scope, RoleCategory Category, string DisplayName, bool Declared, IReadOnlyCollection<Permission> Permissions,
+    AssignableRoles Assignable, Audit Audit, string? Application = null);
 
 /// <summary>What a role is, besides its name and its scope, which never change: what the creation and the change of a role take.</summary>
 /// <param name="Category">What it is for.</param>
 /// <param name="DisplayName">What people call it.</param>
-/// <param name="Operations">The identities of its operations, each in the catalogue.</param>
+/// <param name="Permissions">Its operations, each in its application and in the catalogue.</param>
 /// <param name="Assignable">The roles it lets its holder assign; none unless given.</param>
 public sealed record RoleDefinition(
-    RoleCategory Category, string DisplayName, IReadOnlyCollection<string> Operations,
+    RoleCategory Category, string DisplayName, IReadOnlyCollection<Permission> Permissions,
     AssignableRoles? Assignable = null);
 
 /// <summary>
-/// A role the application declares in code, which the installation records and re-applies: created when missing,
-/// its definition reset when present. A role created by hand is never touched by a declaration. Its category is
+/// A role an application declares (<see cref="ApplicationManifest.Roles"/>), which the installation records and re-applies:
+/// created when missing, its definition reset when present. A role created by hand is never touched by it. Its category is
 /// stated, never defaulted; its assignable list is fixed by the code, as its operations are.
 /// <code>
 /// new RoleDeclaration("chef_atelier", RoleScope.Compartment, RoleCategory.Business, "Workshop manager",
 ///     [WorkOrderOperations.Read, WorkOrderOperations.Schedule], AssignableRoles.Of("operator"));
 /// </code>
 /// </summary>
-/// <param name="Name">Its name, an identifier.</param>
+/// <param name="Name">The name it has in its application, an identifier.</param>
 /// <param name="Scope">Where it is held.</param>
 /// <param name="Category">What it is for.</param>
 /// <param name="DisplayName">What people call it.</param>
-/// <param name="Operations">Its operations, each declared by a module recorded in the catalogue.</param>
+/// <param name="Operations">Its operations, each declared by a module of the application.</param>
 /// <param name="Assignable">The roles it lets its holder assign; none unless given.</param>
 public sealed record RoleDeclaration(
     string Name, RoleScope Scope, RoleCategory Category, string DisplayName, IReadOnlyCollection<Operation> Operations,
@@ -248,9 +261,6 @@ public sealed record RoleDeclaration(
 {
     /// <summary>The identities of the operations.</summary>
     public IReadOnlyCollection<string> OperationIdentities => Operations.Select(operation => operation.Identity).Distinct(StringComparer.Ordinal).ToList();
-
-    /// <summary>The definition the declaration gives the role.</summary>
-    public RoleDefinition Definition => new(Category, DisplayName, OperationIdentities, Assignable);
 }
 
 /// <summary>The roles of a member in a compartment.</summary>

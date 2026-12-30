@@ -2,8 +2,8 @@
 
 Stellaegis.Registry is the registry of a .NET application assembled on
 [Stellaegis.Primitives](https://github.com/Stellaegis/Stellaegis.Primitives): what gives a right its meaning. It
-holds the compartments and their owners, the users, the catalogue of the operations the modules declare, the roles
-that group them, the memberships of the people in the compartments, the roles of the operators of the platform, the
+holds the applications that share the base and the operations each declares, the compartments and their owners, the
+users, the roles that group the operations, the memberships of the people in the compartments, the roles of the operators of the platform, the
 invitations, and the sensitive acts waiting for a second channel. From those it computes the effective rights of a
 person in a space, and hands them — synchronously, after every change — to the decision point,
 [Stellaegis.Access](https://github.com/Stellaegis/Stellaegis.Access), through a port the host implements in five
@@ -20,14 +20,14 @@ The library targets .NET 10 and is released under the MIT license.
 
 | Package | Contents | Depends on |
 | --- | --- | --- |
-| `Stellaegis.Registry` | The compartments and their owners, the users, the catalogue, the roles, the memberships, the operators, the invitations, the validations; the effective rights and the `IRightsSink` port; the module and its operations; the role declarations; the in-memory stores | `Stellaegis.Primitives`, `Stellaegis.Primitives.Hosting` |
+| `Stellaegis.Registry` | The applications and their manifests, the platform roles of the base; the compartments and their owners, the users, the catalogue, the roles, the memberships, the operators, the invitations, the validations; the effective rights and the `IRightsSink` port; the module and its operations; the in-memory stores | `Stellaegis.Primitives`, `Stellaegis.Primitives.Hosting` |
 | `Stellaegis.Registry.PostgreSQL` | The stores on PostgreSQL, and the `reg` schema declared as a module database for the installation and the verification | `Stellaegis.Primitives.Data`, Npgsql |
 | `Stellaegis.Registry.SqlServer` | The same stores and the same `reg` schema on SQL Server | `Stellaegis.Primitives.Data`, Microsoft.Data.SqlClient |
 | `Stellaegis.Registry.AspNetCore` | The administration routes, each under its operation, decided in the shared space; the invitation routes; the rule on a person, the authorization of a `Subject` | `Stellaegis.Primitives.AspNetCore`, ASP.NET Core |
 | `Stellaegis.Registry.Identity` | The registry and `Stellaegis.Identity` composed: the ports of the accounts answered by the registry — the second person who approves a reset link handed over, the invitation an account accepts | `Stellaegis.Registry`, `Stellaegis.Identity` |
 
-The packages share one version. They started at the major version of Stellaegis.Primitives, 5; 7.1.2 runs on
-Primitives 6.0.0. `Stellaegis.Registry.Identity` is the one package that depends on another module of the family: a
+The packages share one version. They started at the major version of Stellaegis.Primitives, 5; 8.0.0 runs on
+Primitives 6.2.0, and hands its rights to Access 7. `Stellaegis.Registry.Identity` is the one package that depends on another module of the family: a
 package of composition, the one place the registry and the accounts meet, so that no host copies the bridge.
 
 ## A host, in full
@@ -51,8 +51,8 @@ builder.Services.AddSingleton<IEventPublisher, SampleEventPublisher>();
 var app = builder.Build();
 await app.Services.VerifyStellaegisDatabasesAsync();   // the four schemas, under the application's role
 ...
-app.MapGroup("/api/admin").MapRegistryAdminEndpoints()
-    .RequireAuthorizationPerOperation(operation => operation.ToString());   // Access answers each policy
+app.MapGroup("/api/admin").OfApplication(BaseApplication.Code).MapRegistryAdminEndpoints()
+    .RequireAuthorizationPerPermission();   // stellaegis:roles.read, stellaegis:memberships.grant: Access answers each
 ```
 
 The adapter, the two ports having the same shape on purpose. Each grant says whether its operation requires a
@@ -63,10 +63,10 @@ public sealed class AccessRightsSink(IAccessProjection projection) : IRightsSink
 {
     public Task ReplaceMembershipsAsync(string subject, IReadOnlyCollection<Compartment> compartments, CancellationToken ct = default)
         => projection.ReplaceMembershipsAsync(subject, compartments, ct);
-    public Task ReplaceUserGrantsAsync(string subject, Compartment compartment, IReadOnlyCollection<OperationGrant> grants, CancellationToken ct = default)
-        => projection.ReplaceUserGrantsAsync(subject, compartment, grants.Select(grant => new AccessGrant(grant.Operation, grant.RequiresSecondFactor)).ToList(), ct);
-    public Task ReplaceAdminGrantsAsync(string subject, IReadOnlyCollection<OperationGrant> grants, CancellationToken ct = default)
-        => projection.ReplaceAdminGrantsAsync(subject, grants.Select(grant => new AccessGrant(grant.Operation, grant.RequiresSecondFactor)).ToList(), ct);
+    public Task ReplaceUserGrantsAsync(string subject, Compartment compartment, IReadOnlyCollection<PermissionGrant> grants, CancellationToken ct = default)
+        => projection.ReplaceUserGrantsAsync(subject, compartment, grants.Select(grant => new AccessGrant(grant.Permission, grant.RequiresSecondFactor)).ToList(), ct);
+    public Task ReplaceAdminGrantsAsync(string subject, IReadOnlyCollection<PermissionGrant> grants, CancellationToken ct = default)
+        => projection.ReplaceAdminGrantsAsync(subject, grants.Select(grant => new AccessGrant(grant.Permission, grant.RequiresSecondFactor)).ToList(), ct);
     public Task RemoveCompartmentAsync(Compartment compartment, CancellationToken ct = default)
         => projection.RemoveCompartmentAsync(compartment, ct);
     public Task RemoveSubjectAsync(string subject, CancellationToken ct = default)
@@ -82,12 +82,11 @@ Access. Without a sink registered, the snapshots go nowhere and a warning says s
 The registry is one link of a chain, and not the first:
 
 1. **Declare**, in code. Every module declares its operations on its `ModuleDeclaration` — `items.read`,
-   `items.add`, and whether one requires a second factor —, and the application declares the roles it ships
-   with, `RoleDeclaration`: a name, a scope, a category, a display name, a set of operations, the roles it lets its
-   holder assign.
-2. **Install**, apart from serving. The installation records the catalogue from what the modules declare,
-   `ICatalog.RecordAsync(services.GetStellaegisModules())` — nothing is seeded by hand —, re-applies the declared
-   roles, `IRoles.DeclareAsync`, and records the first administrator with their roles.
+   `items.add`, and whether one requires a second factor —, and each application declares itself by its manifest,
+   `ApplicationManifest`: the modules it mounts, its roles, what it gives the owner of a compartment.
+2. **Install**, apart from serving. The installation records each manifest, the base's then those of the
+   applications, `IApplications.InstallAsync` — nothing is seeded by hand —, and the first administrator with their
+   roles.
 3. **Grant**, by the routes: roles created or changed, memberships, assignments, invitations — each bounded by the
    roles of whoever grants, the sensitive ones waiting for a second channel.
 4. **Project**: after every change that touches rights, the registry recomputes the snapshot of the subject in the
@@ -97,31 +96,30 @@ The registry is one link of a chain, and not the first:
 5. **Decide**: Access, on the actor, the space and the operation of each request.
 
 ```csharp
-public static class SampleRoles
+// The inventory of the company, an application of this host beside the base.
+var inventory = ApplicationManifest.Of("inventory", "Inventory", "1.0.0", [InventoryModule.Declaration]) with
 {
-    public static IReadOnlyList<RoleDeclaration> Declarations(IEnumerable<ModuleDeclaration> modules) =>
+    Roles =
     [
-        // The operations of the owner of a compartment: a role the registry reserves, seated with the ownership.
-        new(RegistryRoles.Owner, RoleScope.Compartment, RoleCategory.Administration, "Propriétaire du compartiment",
-            [InventoryOperations.Read, InventoryOperations.Write]),
         new("shop_manager", RoleScope.Compartment, RoleCategory.Business, "Chef d'atelier",
-            [InventoryOperations.Read, InventoryOperations.Write], AssignableRoles.Of("operator")),
+            [InventoryOperations.Read, InventoryOperations.Add], AssignableRoles.Of("operator")),
         new("operator", RoleScope.Compartment, RoleCategory.Business, "Opérateur", [InventoryOperations.Read]),
-        new("super_admin", RoleScope.Platform, RoleCategory.Administration, "Administrateur de la plateforme",
-            modules.SelectMany(module => module.Operations).DistinctBy(operation => operation.Identity).ToList(),
-            AssignableRoles.Every(CompartmentRoleSelector.All, allPlatform: true)),
-    ];
-}
+        new("platform_manager", RoleScope.Platform, RoleCategory.Administration, "Gestionnaire de l'inventaire", [InventoryOperations.Purge]),
+    ],
+    Owner = [InventoryOperations.Read, InventoryOperations.Add],
+};
 
 // At installation, under the actor of the installation — an enterprise host, its one compartment owned by its
 // first administrator:
 var installer = Actor.Job("install");
-var modules = provider.GetStellaegisModules();
-await catalog.RecordAsync(modules);
-await roles.DeclareAsync(SampleRoles.Declarations(modules), installer);
+var modules = provider.GetStellaegisModules().Where(module => module.Name != InventoryModule.Name);   // those of the base
+await applications.InstallAsync(BaseApplication.Manifest("1.0.0", modules), installer);
+await applications.InstallAsync(inventory, installer);
+await rights.ProjectAllAsync();   // IRightsProjection: everyone's rights, for an Access that starts empty
 await directory.RecordAsync(subject, email, displayName, installer);
 await compartments.CreateAsync(Compartment.Parse("acme"), "Acme SA", subject, installer);   // created, its owner seated
-await operators.AssignAsync(subject, "super_admin", installer);
+await operators.AssignAsync(subject, PlatformRoles.SuperAdmin, installer);
+await operators.AssignAsync(subject, "inventory_platform_manager", installer);
 ```
 
 The compartment created with its owner is the gesture of a host whose owner is known at installation. A host of
@@ -129,13 +127,90 @@ several compartments installs its operators only; each compartment is created la
 `ICompartments.CreateAsync(compartment, displayName, actor)`, and its owner is seated by a designation — an
 invitation that designates the owner, or `IOwnership.SeatAsync`.
 
-A declared role is created when missing and reset — display name, category, operations, assignable roles — when
-present: an edit by hand is put back by the next installation, and a declared role is never deleted. A role created
-by hand is never touched by a declaration, and a declaration whose name is taken by one is refused. The catalogue
-adds and updates the kind of an operation, and retires the operations a module recorded no longer declares — from the
-catalogue and from every role that held them, whose holders are projected again: an operation renamed by its module
-is never left behind, granting nothing and shown on every screen. Only the modules recorded are read: those another
-host recorded in the same catalogue, by its own installation, are left as they are.
+## The applications
+
+Several applications may share one base — one set of accounts, one sign-in, one Access, one registry — and mount the
+same module without sharing its rights: `documents.read` in invoicing is not `documents.read` in payroll. **A right is
+an operation in an application**, a `Permission` of Primitives, written `invoicing:documents.read` in the messages and
+the names of the policies, and kept as two columns in the tables and two members over HTTP. The base is an application
+like the others, `stellaegis`, a code no other takes. A host that serves one application of its own has two: the base
+and its own.
+
+An application declares itself by its **manifest**:
+
+| Part | What it says |
+| --- | --- |
+| `Code` | 3 to 63 lowercase letters and digits, starting with a letter. It never changes: it is in every right |
+| `Names`, `Version` | what people call it, by language; three numbers and an optional suffix, `2.0.0-preview.1` |
+| `Modules` | the modules it mounts, with their operations, from their declarations |
+| `Roles` | the roles it ships with. They hold its own operations, and let their holder assign its own roles, by name |
+| `Owner` | the operations it gives the owner of every compartment, whose role is one for all the applications |
+| `Clients` | the programs people sign in through, `public` or `native`, whose identifier starts with the code: `invoicing_desktop` |
+| `Services` | the services of the base it calls, `access`, `backplane` |
+
+The registry keeps the first five. The clients and the services are for the installation, which declares them to the
+issuer with the addresses of its own configuration: the manifest holds no address, no secret and nobody's rights.
+
+**In one process**, the installation takes the manifest as it is, from the code. **From another**, the application writes
+it to a file, `manifest.ToJson()`, delivered with it, and the installation of the base reads it, `ApplicationManifest.Parse(json)`.
+A member the format does not know, or a fault, refuses it whole and says why: a role that holds an operation of nobody,
+an operation declared twice, a client under another's prefix.
+
+```json
+{
+  "manifest": 1,
+  "application": { "code": "invoicing", "name": { "en": "Invoicing", "fr": "Facturation" }, "version": "2.0.0" },
+  "modules": [{ "name": "billing", "operations": [
+    { "operation": "invoices.read", "kind": "read", "secondFactor": false },
+    { "operation": "invoices.issue", "kind": "write", "secondFactor": true } ] }],
+  "roles": [{ "name": "clerk", "scope": "compartment", "category": "business", "displayName": "Clerk",
+    "operations": ["invoices.read"], "assigns": [] }],
+  "owner": ["invoices.read"],
+  "clients": [{ "id": "invoicing_desktop", "name": "Invoicing for desktop", "kind": "native" }],
+  "services": ["access"]
+}
+```
+
+**What a version changes is known before it is applied.** `IApplications.CompareAsync(manifest)` answers an
+`ApplicationChange` and writes nothing: the operations added, removed and changed, the roles added, changed and
+released, how many people see their rights change. `InstallAsync` applies it and answers the same; the same manifest
+again changes nothing. A version older than the one in place is refused, `Application.ManifestOlder`, unless asked for.
+
+What the installation of an application reaches is its own, and nothing else:
+
+- **Its operations.** One it no longer declares leaves the catalogue and every role that held it, those made by hand
+  included, whose holders are projected again: a permission is never left behind, granting nothing and shown on every
+  screen.
+- **Its roles**, recorded under its code — `clerk` becomes `invoicing_clerk`, so that another application may have its own
+  clerk; the roles of the base keep their name. One edited by hand is put back. One no longer declared is *released*: it
+  keeps its operations and its holders, whom an update never strips, and an administrator may delete it once nobody holds
+  it. A name taken by a role made by hand refuses the manifest.
+- **What it gives the owner**, its part of the role `owner`; the part of each other application stays.
+
+A role made by hand, `IRoles.CreateAsync`, may hold operations of several applications.
+
+`IRightsProjection.ProjectAllAsync()` hands the rights of everyone to the sink once more. It is for an Access that starts
+empty, was restored, or was emptied by its own update, and closes an installation: the writes of an installation are not
+one transaction, and one interrupted is run again.
+
+### The platform roles of the base
+
+`BaseApplication.Manifest(version, modules)` declares the base over the modules of the base the host mounts, with five
+platform roles. Each lists its operations one by one, `PlatformRoles.OperationsOf(role)`: one added to the catalogue
+enters none by itself.
+
+| Role | What it is for |
+| --- | --- |
+| `super_admin` | what the four others do, what cannot be undone — deleting an account, terminating a compartment, rescuing an ownership, writing the clients of the issuer —, and every role to assign |
+| `security_manager` | the accounts, the sessions, the operators, the acts to validate; assigns every compartment role, and the platform roles of the base but `super_admin` |
+| `compartment_manager` | the compartments, their owner, their members, their invitations; assigns every compartment role |
+| `application_manager` | the roles and what they hold, the catalogue; reads the clients of the issuer |
+| `support` | reads |
+
+⚠ **None holds an operation meant for a machine** — `grants.read`, `grants.write`, `decisions.read`, `secrets.*`, `events.*`.
+`grants.write` writes rights into Access past the registry, and so past every validation: a role made of "every operation
+of the catalogue" gives it to a person. None holds what an application does either: whoever administers an application on
+the platform is given a platform role of that application. A host that wants others replaces them, `with { Roles = … }`.
 
 ## What the registry holds
 
@@ -146,13 +221,14 @@ registry's own invariant since its first version:
 | --- | --- | --- |
 | `compartments` | `compartment` | the compartments and their owner; `active`, `suspended` or `terminated` — never deleted, a name is never reused |
 | `users` | `subject` | the projection of the accounts of Identity: the `sub`, the e-mail, the display name; `active` or `deactivated` |
-| `operations` | `operation` | the catalogue: the identity `target.name`, the module, the kind, whether a second factor is declared or hardened |
-| `roles`, `role_operations`, `role_assignable_roles` | `role` | a name, a scope (`compartment` or `platform`), a category (`administration` or `business`), a display name, whether declared, its operations — each in the catalogue —, the roles it lets its holder assign |
+| `applications` | `application` | the applications that share the base, the base included: their code, their names, the version installed |
+| `operations` | `(application, operation)` | the catalogue: the application, the identity `target.name`, the module, the kind, whether a second factor is declared or hardened |
+| `roles`, `role_operations`, `role_assignable_roles` | `role` | a name, a scope (`compartment` or `platform`), a category (`administration` or `business`), a display name, the application that declares it and whether it still does, its operations — each in the catalogue —, the roles it lets its holder assign |
 | `memberships` | `(subject, compartment)` | the compartments each person is a member of |
 | `member_roles` | `(subject, compartment, role)` | the compartment roles of each member; gone with the membership |
 | `operator_roles` | `(subject, role)` | the platform roles of each operator |
 | `ownership_transfers`, `ownership_transfer_kept_roles` | `compartment` | a transfer of ownership waiting for its recipient, and the roles the outgoing owner keeps |
-| `invitations`, `invitation_roles` | `invitation_id` | the invitations, their token kept as a SHA-256 hash, the roles they give |
+| `invitations`, `invitation_roles` | `invitation_id` | the invitations, to a compartment or, without one, to the platform, their token kept as a SHA-256 hash, the roles they give |
 | `pending_acts` | `act_id` | the sensitive acts waiting for their validation, validated, rejected or lapsed |
 
 No surrogate key — nothing joins these tables on anything but their natural keys, the invitation and the act being
@@ -164,9 +240,9 @@ tables, names and rules; its identifiers carry a binary collation, so that it co
 collation of the database.
 
 A subject is the `sub` of an account of Identity, a GUID written as 32 hex digits. A role name is an identifier,
-`super_admin`, `tenant_administrator`. An operation's identity is global in a host: it is the key Access grants,
-whatever module declares it — which is why the registry names its own operations on the directory of users
-`directory.read` and `directory.deactivate`, `users.read` being Identity's.
+`super_admin`, `invoicing_clerk`. An operation is unique in its application, whatever module declares it — which is why
+the registry names its own operations on the directory of users `directory.read` and `directory.deactivate`, `users.read`
+being Identity's, in the base they share.
 
 **An operation names a gesture, never a verb of the wire.** Each says what it does to whom it reaches — `memberships.add`
 and `memberships.grant`, `roles.create` and `roles.define`, `compartments.suspend` and `compartments.terminate` —, so that
@@ -186,8 +262,8 @@ from the registry as well, and its name stays taken. A role changed recomputes e
 Whether an operation requires a second factor is the operation's, never the role's: `items.purge` is sensitive
 whichever role grants it, `items.read` is not because a powerful role also grants it. The module declares it on its
 `Operation` (`requiresSecondFactor: true`), the catalogue records it, and the installation may harden an operation
-the module left open — `ICatalog.RequireSecondFactorAsync`, under a job — and never weaken one. Each grant the sink
-receives carries the requirement, `OperationGrant(Operation, RequiresSecondFactor)`; in the shared space every
+the module left open — `ICatalog.RequireSecondFactorAsync`, under a job — and never weaken one: whoever holds it is
+projected again at once. Each grant the sink receives carries the requirement, `PermissionGrant(Permission, RequiresSecondFactor)`; in the shared space every
 operation requires one.
 
 ### Who assigns what
@@ -216,7 +292,7 @@ another handler of the host that would let every person through does not outweig
 
 A compartment has at most one owner, its legal holder, carried by the compartment. The owner is its first member
 and holds the role the registry reserves, `owner`: an administration role whose list covers every compartment role,
-whose operations the application declares. Nobody else touches the owner's membership or roles there, the operators
+whose operations the applications declare, each its own. Nobody else touches the owner's membership or roles there, the operators
 included; the owner gives the ownership by a transfer — proposed, accepted by its recipient within seven days,
 everything checked again at the acceptance, applied at once, the outgoing owner keeping the roles they chose. A
 compartment whose owner is unreachable is rescued by the platform, `ownership.rescue`, an act that waits for a
@@ -234,10 +310,21 @@ acceptance is no route of the administration: the pages of the accounts call `II
 (`Stellaegis.Identity` 6.1.0). The invitations never accepted are purged after their retention,
 `IInvitations.PurgeAsync(RegistryJobs.Purge)`, from the host's scheduler.
 
+**An operator is invited the same way, but for one thing: a second person decides before the link exists.**
+`IInvitations.InviteOperatorAsync(email, roles, delivery, actor)` proposes platform roles for an address, an act of the
+kind `operator_invitation`. Nothing leaves until it is validated; whoever validates it reads the address and the roles. Then
+it is sent, or its author collects the link to hand over, once, `CollectOperatorLinkAsync`. The person who accepts holds the
+roles at once, everything checked again; an address that is already an operator's is refused. The installation, which waits
+for nobody, invites the first operator directly. The act holds an address: the purge deletes it as it does an invitation.
+
+⚠ An act takes effect in the process that validates it: a `validate` verb reads the same options of the invitations as
+the application, and registers the same `IInvitationSender`.
+
 ### The acts that wait for a validation
 
 Some acts grant too much for one stolen session: assigning a platform role — whoever holds the platform holds every
-compartment —, creating a role or changing what it grants (not its display name), rescuing a compartment. Proposed
+compartment —, inviting an operator, creating a role or changing what it grants (not its display name), rescuing a
+compartment. Proposed
 by a person, they wait seven days in `reg.pending_acts` with no effect anywhere, and the route answers 202 with the
 act. Two channels validate one:
 
@@ -279,7 +366,8 @@ await app.Services.VerifyStellaegisDatabasesAsync();                         // 
 ## The routes
 
 `MapRegistryAdminEndpoints()` maps the administration routes under `registry`, each labelled with its operation;
-the host declares who may call them — `RequireAuthorizationPerOperation`, answered by Access in the shared space.
+the host says that they belong to the base, `OfApplication(BaseApplication.Code)`, and who may call them —
+`RequireAuthorizationPerPermission()`, answered by Access in the shared space.
 The module has no compartments: its routes read no request context, and an operator of the platform who is also a
 member of a compartment is, in that compartment, in the situation of any member.
 
@@ -295,6 +383,7 @@ member of a compartment is, in that compartment, in the situation of any member.
 | `PUT compartments/{compartment}/owner/rescue/{subject}` (202) | `ownership.rescue` |
 | `GET users`, `GET users/{subject}` — no creation: a user is the projection of an account of Identity | `directory.read` |
 | `POST users/{subject}/deactivate`, `…/reactivate` | `directory.deactivate` |
+| `GET applications` — no installation: a manifest is installed by the installation of the base | `catalog.read` |
 | `GET catalog`, `GET catalog/{module}` | `catalog.read` |
 | `GET roles?scope=`, `GET roles/{role}` | `roles.read` |
 | `POST roles` (202, the act waiting) | `roles.create` |
@@ -310,6 +399,10 @@ member of a compartment is, in that compartment, in the situation of any member.
 | `DELETE operators/{subject}/roles/{role}` | `operators.revoke` |
 | `POST validations/{id}/validate`, `POST validations/{id}/reject` | `validations.decide` |
 
+The operations of a role travel with their application, `[{ "application": "invoicing", "operation": "invoices.read" }]`, in
+the answers and in the bodies of `POST roles` and `PUT roles/{role}`. `GET validations` answers what each act would do: the
+definition of the role, the address and the roles of the operator invited.
+
 `MapRegistryInvitationEndpoints()` maps the invitations apart, and refuses a host that could deliver none — no
 `IInvitationSender`, no `HandDelivery` declared — at startup:
 
@@ -318,19 +411,25 @@ member of a compartment is, in that compartment, in the situation of any member.
 | `POST compartments/{compartment}/invitations` (201; the token in the answer when handed over) | `invitations.send` |
 | `GET compartments/{compartment}/invitations` | `memberships.read` |
 | `DELETE invitations/{id}` — its author, the owner of its compartment, or anyone who could issue it | `invitations.cancel` |
+| `POST operators/invitations` (202, the act waiting) | `operators.grant` |
+| `POST operators/invitations/{act}/link` (the token, this once, for the author of the act validated) | `operators.grant` |
+| `GET operators/invitations` | `operators.read` |
+| `DELETE operators/invitations/{id}` — its author, or anyone who could issue it | `operators.revoke` |
 
 A refusal of a service is answered as problem details with its code:
 
 | Status | Codes |
 | --- | --- |
-| 400 | `Role.ScopeMismatch`, `Role.NameInvalid`, `Role.AssignsPlatform`, `Role.NotHeld`, `Transfer.ToSelf`, `Invitation.EmailInvalid`, `Catalog.UnknownOperation`; a malformed name, `Registry.Invalid` |
+| 400 | `Role.ScopeMismatch`, `Role.NameInvalid`, `Role.AssignsPlatform`, `Role.NotHeld`, `Transfer.ToSelf`, `Invitation.EmailInvalid`, `Invitation.WithoutRole`, `Catalog.UnknownOperation`; a malformed name, `Registry.Invalid` |
 | 403 | `Role.HeldByAuthor`, `Role.NotAssignable`, `Role.OwnRoles`, `Role.Reserved`, `Owner.Untouchable`, `Owner.NotOwner`, `Transfer.NotRecipient`, `Invitation.HandDeliveryClosed`, `Act.Own`, `Act.NotValidator`, `Catalog.InstallationOnly` |
 | 404 | `Compartment.NotFound`, `User.NotFound`, `Role.NotFound`, `Transfer.NotFound`, `Invitation.NotFound`, `Invitation.Invalid`, `Act.NotFound` |
-| 409 | `Compartment.Exists`, `Role.Exists`, `Role.NotDeclared`, `Owner.Seated`, `Invitation.AlreadyMember`, `Act.Pending` |
-| 412 | `Compartment.Terminated`, `Compartment.NotActive`, `User.Deactivated`, `Role.Declared`, `Role.InUse`, `Role.NamedAssignable`, `Membership.NotMember`, `Transfer.Expired`, `Transfer.Stale`, `Invitation.NoSender`, `Invitation.NotPending`, `Invitation.Stale`, `Act.Closed`, `Act.Expired` |
+| 409 | `Compartment.Exists`, `Role.Exists`, `Role.NotDeclared`, `Owner.Seated`, `Invitation.AlreadyMember`, `Invitation.AlreadyOperator`, `Act.Pending` |
+| 412 | `Compartment.Terminated`, `Compartment.NotActive`, `User.Deactivated`, `Role.Declared`, `Role.InUse`, `Role.NamedAssignable`, `Membership.NotMember`, `Transfer.Expired`, `Transfer.Stale`, `Invitation.NoSender`, `Invitation.NotPending`, `Invitation.Stale`, `Act.NotValidated`, `Act.Closed`, `Act.Expired` |
 
 The states, the scopes and the kinds travel as words, `active`, `suspended`, `terminated`, `deactivated`,
-`compartment`, `platform`, `administration`, `business`, `platform_role`, `role_definition`, `ownership_rescue`.
+`compartment`, `platform`, `administration`, `business`, `platform_role`, `role_definition`,
+`ownership_rescue`, `hand_delivery`, `operator_invitation`. `Application.ManifestInvalid` and `Application.ManifestOlder` are
+the installation's, which no route runs.
 
 ## The users, from Identity
 
@@ -377,7 +476,7 @@ by themselves; a right applied after a validation or an acceptance is granted by
 
 ## Events
 
-`CompartmentChangedEvent`, `OwnershipChangedEvent`, `UserChangedEvent`, `RoleChangedEvent`,
+`ApplicationInstalledEvent`, `CompartmentChangedEvent`, `OwnershipChangedEvent`, `UserChangedEvent`, `RoleChangedEvent`,
 `MembershipChangedEvent`, `InvitationAcceptedEvent`, `ActProposedEvent`, `PendingActClosedEvent` — each with who
 made the change —, and `RightsChangedEvent` after the effective rights of a subject in a space were recomputed and
 handed to the sink. It carries no snapshot: the rights went through the port, deterministically; the event only
@@ -395,9 +494,9 @@ Validated when the host starts.
 
 ## Tests
 
-`tests/Stellaegis.Registry.Tests`: the catalogue from the declarations and the second factor it keeps, the declared
-roles re-applied without touching a role made by hand; who assigns what, the owner and the transfer, the
-invitations, the acts that wait and their two channels; every change that touches rights read at a recording
+`tests/Stellaegis.Registry.Tests`: the manifests, written, read and refused; two applications that mount the same module,
+each reaching its own; the declared roles re-applied without touching a role made by hand; who assigns what, the owner and the transfer, the
+invitations, those of the operators, the acts that wait and their two channels; every change that touches rights read at a recording
 sink, in memory and replayed on each engine under the application's role; the stores against PostgreSQL and SQL
 Server, the `CHECK`s and the keys of each schema, a role written whole or not at all, the actor kept on the rows,
 the installation and the verification; the routes on the test server under their operations.

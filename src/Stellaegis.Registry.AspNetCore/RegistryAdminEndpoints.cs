@@ -33,6 +33,7 @@ namespace Stellaegis.Registry.AspNetCore;
 ///   <item><c>GET registry/compartments/{compartment}/owner/transfer</c> — <c>compartments.read</c>; <c>PUT …/owner/transfer</c>, <c>POST …/owner/transfer/accept</c>, <c>DELETE …/owner/transfer</c> — <c>ownership.transfer</c>, the registry checking the author is the owner, or the recipient</item>
 ///   <item><c>GET registry/users</c>, <c>GET registry/users/{subject}</c> — <c>directory.read</c>; no creation: a user is the projection of an account of Identity, recorded by the host from <c>UserRegistered</c></item>
 ///   <item><c>POST registry/users/{subject}/deactivate</c>, <c>…/reactivate</c> — <c>directory.deactivate</c></item>
+///   <item><c>GET registry/applications</c> — <c>catalog.read</c>; no installation: a manifest is installed by the installation of the base</item>
 ///   <item><c>GET registry/catalog</c>, <c>GET registry/catalog/{module}</c> — <c>catalog.read</c></item>
 ///   <item><c>GET registry/roles?scope=</c>, <c>GET registry/roles/{role}</c> — <c>roles.read</c></item>
 ///   <item><c>POST registry/roles</c> (201) — <c>roles.create</c>; <c>PUT registry/roles/{role}</c> — <c>roles.define</c>; <c>DELETE registry/roles/{role}</c> — <c>roles.delete</c>; a declared role is changed, never deleted</item>
@@ -57,7 +58,7 @@ namespace Stellaegis.Registry.AspNetCore;
 /// var app = builder.Build();
 /// app.UseAuthentication();
 /// app.UseAuthorization();
-/// app.MapGroup("/api/admin").MapRegistryAdminEndpoints().RequireAuthorizationPerOperation(op => op.ToString());
+/// app.MapGroup("/api/admin").OfApplication(BaseApplication.Code).MapRegistryAdminEndpoints().RequireAuthorizationPerPermission();
 /// </code>
 /// </example>
 public static class RegistryAdminEndpoints
@@ -96,6 +97,7 @@ public static class RegistryAdminEndpoints
         // rules of the registry decide. A person is one: the deactivation of the directory loads the person it reaches.
         MapCompartments(group.MapGroup("/compartments").LoadsNoResource());
         MapUsers(group.MapGroup("/users"));
+        MapApplications(group.MapGroup("/applications").LoadsNoResource());
         MapCatalog(group.MapGroup("/catalog").LoadsNoResource());
         MapRoles(group.MapGroup("/roles").LoadsNoResource());
         MapMemberships(group.MapGroup("/memberships").LoadsNoResource());
@@ -324,6 +326,12 @@ public static class RegistryAdminEndpoints
             .ProducesProblem(StatusCodes.Status404NotFound);
     }
 
+    private static void MapApplications(RouteGroupBuilder applications)
+        => applications.MapGet("/", async (IApplications service, CancellationToken ct) =>
+                Results.Ok((await service.ListAsync(ct)).Select(ApplicationSummary.Of).ToArray()))
+            .WithMetadata(RegistryOperations.CatalogRead)
+            .Produces<ApplicationSummary[]>(StatusCodes.Status200OK);
+
     private static void MapCatalog(RouteGroupBuilder catalog)
     {
         catalog.MapGet("/", async (ICatalog service, CancellationToken ct) =>
@@ -341,7 +349,7 @@ public static class RegistryAdminEndpoints
     }
 
     // The definition a body gives a role, or the answer that refuses it.
-    private static bool TryDefine(string? category, string displayName, string[] operations, AssignableRolesBody? assignable, out RoleDefinition definition, out IResult invalid)
+    private static bool TryDefine(string? category, string displayName, PermissionBody[] operations, AssignableRolesBody? assignable, out RoleDefinition definition, out IResult invalid)
     {
         definition = null!;
         invalid = null!;
@@ -356,7 +364,12 @@ public static class RegistryAdminEndpoints
             invalid = Invalid("An assignable list has a compartment selector — none, business or all —, a platform flag and an array of role names.");
             return false;
         }
-        definition = new RoleDefinition(parsed, displayName, operations, roles);
+        if (!PermissionBody.TryRead(operations, out var permissions))
+        {
+            invalid = Invalid($"An operation of a role has an application and an operation: {Permission.Rule}.");
+            return false;
+        }
+        definition = new RoleDefinition(parsed, displayName, permissions, roles);
         return true;
     }
 

@@ -24,6 +24,45 @@ public static class SampleAuthentication
     public const string Scheme = "Sample";
 }
 
+// ── The applications of this host ────────────────────────────────────────────
+
+/// <summary>
+/// The two applications this host serves: the base — accounts, issuer, Access, registry — and the inventory of the company.
+/// Every group of routes says which one it belongs to, and each declares itself to the registry by its manifest, which the
+/// installation records. An inventory served by a process apart would write its own to a file, and nothing else would change.
+/// </summary>
+public static class SampleApplications
+{
+    /// <summary>The base, whose code no application takes.</summary>
+    public const string Base = BaseApplication.Code;
+
+    /// <summary>The inventory, whose code is in each of its rights: <c>inventory:items.read</c>.</summary>
+    public const string Inventory = "inventory";
+
+    /// <summary>The program people sign in through on their desktop: its identifier starts with the code of the application.</summary>
+    public const string DesktopClientId = "inventory_desktop";
+
+    /// <summary>The base over the modules of the base this host mounts, with the five platform roles the package provides, named in French.</summary>
+    public static ApplicationManifest BaseManifest(IEnumerable<ModuleDeclaration> modules)
+        => BaseApplication.Manifest("1.0.0", modules.Where(module => module.Name != InventoryModule.Name), new Dictionary<string, string>
+        {
+            [PlatformRoles.SuperAdmin] = "Super-administrateur",
+            [PlatformRoles.SecurityManager] = "Responsable de la sécurité",
+            [PlatformRoles.CompartmentManager] = "Gestionnaire des compartiments",
+            [PlatformRoles.ApplicationManager] = "Gestionnaire des applications",
+            [PlatformRoles.Support] = "Assistance",
+        });
+
+    /// <summary>The inventory: its module, its roles, what the owner of a compartment does in it, its desktop program.</summary>
+    public static ApplicationManifest InventoryManifest { get; } = ApplicationManifest.Of(Inventory, "Inventory", "1.0.0", [InventoryModule.Declaration]) with
+    {
+        Names = new Dictionary<string, string> { ["en"] = "Inventory", ["fr"] = "Inventaire" },
+        Roles = InventoryRoles.Declarations,
+        Owner = [InventoryOperations.Read, InventoryOperations.Add],
+        Clients = [new(DesktopClientId, "Inventory for desktop", "native")],
+    };
+}
+
 // ── The application's own module ─────────────────────────────────────────────
 
 /// <summary>
@@ -48,31 +87,26 @@ public static class InventoryOperations
 }
 
 /// <summary>
-/// The roles the application declares in code, which the installation records and re-applies: the operations of the
-/// owner of the compartment — a role the registry reserves, seated with the ownership, never assigned —, three
-/// compartment roles for the people of the company, one platform role for whoever administers the application. A
-/// role is a name and a set of operations of the catalogue; the platform role takes every operation every module
-/// declares.
+/// The roles the inventory declares, which the installation records and re-applies: three for the people of a compartment,
+/// one for the platform. They hold the operations of the inventory and let their holder assign its roles, by name; the
+/// registry records each under the code of the application, <c>inventory_operator</c>, so that another may have its own
+/// operator. The operators of the base hold none of this: whoever purges an inventory is given its platform role.
 /// </summary>
-public static class SampleRoles
+public static class InventoryRoles
 {
     public const string TenantAdministrator = "tenant_administrator";
     public const string ShopManager = "shop_manager";
     public const string Operator = "operator";
-    public const string SuperAdmin = "super_admin";
+    public const string PlatformManager = "platform_manager";
 
-    public static IReadOnlyList<RoleDeclaration> Declarations(IEnumerable<ModuleDeclaration> modules) =>
+    public static IReadOnlyList<RoleDeclaration> Declarations { get; } =
     [
-        new(RegistryRoles.Owner, RoleScope.Compartment, RoleCategory.Administration, "Propriétaire du compartiment",
-            [InventoryOperations.Read, InventoryOperations.Add]),
         new(TenantAdministrator, RoleScope.Compartment, RoleCategory.Administration, "Administrateur du compartiment",
-            [InventoryOperations.Read, InventoryOperations.Add], AssignableRoles.Every(CompartmentRoleSelector.Business)),
+            [InventoryOperations.Read, InventoryOperations.Add], AssignableRoles.Of(ShopManager, Operator)),
         new(ShopManager, RoleScope.Compartment, RoleCategory.Business, "Chef d'atelier",
             [InventoryOperations.Read, InventoryOperations.Add], AssignableRoles.Of(Operator)),
         new(Operator, RoleScope.Compartment, RoleCategory.Business, "Opérateur", [InventoryOperations.Read]),
-        new(SuperAdmin, RoleScope.Platform, RoleCategory.Administration, "Administrateur de la plateforme",
-            modules.SelectMany(module => module.Operations).DistinctBy(operation => operation.Identity, StringComparer.Ordinal).ToList(),
-            AssignableRoles.Every(CompartmentRoleSelector.All, allPlatform: true)),
+        new(PlatformManager, RoleScope.Platform, RoleCategory.Administration, "Gestionnaire de l'inventaire", [InventoryOperations.Purge]),
     ];
 }
 
@@ -182,11 +216,11 @@ public sealed class AccessRightsSink(IAccessProjection projection) : IRightsSink
     public Task ReplaceMembershipsAsync(string subject, IReadOnlyCollection<Compartment> compartments, CancellationToken cancellationToken = default)
         => projection.ReplaceMembershipsAsync(subject, compartments, cancellationToken);
 
-    public Task ReplaceUserGrantsAsync(string subject, Compartment compartment, IReadOnlyCollection<OperationGrant> grants, CancellationToken cancellationToken = default)
-        => projection.ReplaceUserGrantsAsync(subject, compartment, grants.Select(grant => new AccessGrant(grant.Operation, grant.RequiresSecondFactor)).ToList(), cancellationToken);
+    public Task ReplaceUserGrantsAsync(string subject, Compartment compartment, IReadOnlyCollection<PermissionGrant> grants, CancellationToken cancellationToken = default)
+        => projection.ReplaceUserGrantsAsync(subject, compartment, grants.Select(grant => new AccessGrant(grant.Permission, grant.RequiresSecondFactor)).ToList(), cancellationToken);
 
-    public Task ReplaceAdminGrantsAsync(string subject, IReadOnlyCollection<OperationGrant> grants, CancellationToken cancellationToken = default)
-        => projection.ReplaceAdminGrantsAsync(subject, grants.Select(grant => new AccessGrant(grant.Operation, grant.RequiresSecondFactor)).ToList(), cancellationToken);
+    public Task ReplaceAdminGrantsAsync(string subject, IReadOnlyCollection<PermissionGrant> grants, CancellationToken cancellationToken = default)
+        => projection.ReplaceAdminGrantsAsync(subject, grants.Select(grant => new AccessGrant(grant.Permission, grant.RequiresSecondFactor)).ToList(), cancellationToken);
 
     public Task RemoveCompartmentAsync(Compartment compartment, CancellationToken cancellationToken = default)
         => projection.RemoveCompartmentAsync(compartment, cancellationToken);

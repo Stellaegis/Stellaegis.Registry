@@ -2,6 +2,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Stellaegis.Primitives;
 using Stellaegis.Primitives.Data;
 using Stellaegis.Primitives.Hosting;
@@ -36,7 +37,7 @@ public abstract class RegistryHostTests(IRegistryDatabaseFixture database)
 
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    private IHost BuildHost()
+    private IHost BuildHost(params IEnumerable<(string Key, string Value)> settings)
     {
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.ClearProviders();
@@ -44,6 +45,7 @@ public abstract class RegistryHostTests(IRegistryDatabaseFixture database)
         {
             [ConnectionStringKey] = database.AppConnectionString,
         });
+        builder.Configuration.AddInMemoryCollection(settings.ToDictionary(setting => setting.Key, setting => (string?)setting.Value));
         builder.Services
             .AddStellaegisFrame(Fixtures.Frame)
             .AddStellaegisValidation()
@@ -64,6 +66,19 @@ public abstract class RegistryHostTests(IRegistryDatabaseFixture database)
 
         Assert.Equal([Declaration], host.Services.GetStellaegisModuleDatabases());
         Assert.Contains(host.Services.GetStellaegisModules(), module => module.Module == typeof(RegistryModule));
+    }
+
+    [Fact]
+    public async Task The_options_of_the_invitations_are_read_from_the_configuration_and_validated_at_startup()
+    {
+        database.SkipWhenUnavailable();
+
+        using var host = BuildHost(("Stellaegis:Registry:Invitations:HandDelivery", "true"), ("Stellaegis:Registry:Invitations:Lifetime", "2.00:00:00"));
+        var invitations = host.Services.GetRequiredService<IOptions<RegistryOptions>>().Value.Invitations;
+        Assert.Equal((true, TimeSpan.FromDays(2), InvitationOptions.MinimumRetention), (invitations.HandDelivery, invitations.Lifetime, invitations.Retention));
+
+        using var wrong = BuildHost(("Stellaegis:Registry:Invitations:Retention", "1.00:00:00"));
+        Assert.Contains("Retention", (await Assert.ThrowsAsync<OptionsValidationException>(() => wrong.StartAsync(Ct))).Message);
     }
 
     [Fact]

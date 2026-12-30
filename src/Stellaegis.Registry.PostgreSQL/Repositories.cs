@@ -348,19 +348,67 @@ internal sealed class UserRepository(NpgsqlConnection connection, Func<NpgsqlTra
             Names.AuditOf(row));
 }
 
+/// <summary>The rows of <c>reg.applications</c>.</summary>
+internal sealed class ApplicationRepository(NpgsqlConnection connection, Func<NpgsqlTransaction?> transaction)
+{
+    public async Task<IReadOnlyList<ApplicationRecord>> ListAsync(CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            "select application, names::text, version, created_at, created_by, modified_at, modified_by from reg.applications order by application",
+            connection, transaction());
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        var applications = new List<ApplicationRecord>();
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            applications.Add(new ApplicationRecord(reader.GetString("application"),
+                JsonSerializer.Deserialize<Dictionary<string, string>>(reader.GetString("names"))!, reader.GetString("version"), Names.AuditOf(reader)));
+        }
+        return applications;
+    }
+
+    public async Task UpsertAsync(ApplicationRecord application, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            """
+            insert into reg.applications (application, names, version, created_at, created_by, modified_at, modified_by)
+            values (@application, @names::jsonb, @version, @createdAt, @createdBy, @modifiedAt, @modifiedBy)
+            on conflict (application) do update set
+              names = excluded.names, version = excluded.version, modified_at = excluded.modified_at, modified_by = excluded.modified_by
+            """,
+            connection, transaction());
+        command.Parameters.Add("application", NpgsqlDbType.Text).Value = application.Code;
+        command.Parameters.Add("names", NpgsqlDbType.Text).Value = JsonSerializer.Serialize(new Dictionary<string, string>(application.Names));
+        command.Parameters.Add("version", NpgsqlDbType.Text).Value = application.Version;
+        command.Parameters.Add("createdAt", NpgsqlDbType.TimestampTz).Value = Names.Utc(application.Audit.Created.At);
+        command.Parameters.Add("createdBy", NpgsqlDbType.Text).Value = application.Audit.Created.By.Value;
+        command.Parameters.Add("modifiedAt", NpgsqlDbType.TimestampTz).Value = Names.Utc(application.Audit.Modified.At);
+        command.Parameters.Add("modifiedBy", NpgsqlDbType.Text).Value = application.Audit.Modified.By.Value;
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+}
+
 /// <summary>The rows of <c>reg.operations</c>: the catalogue of what can be granted.</summary>
 internal sealed class CatalogRepository(NpgsqlConnection connection, Func<NpgsqlTransaction?> transaction)
 {
+    // The rows of the permissions given, in two arrays read together.
+    private const string Any = "(application, operation) in (select a, o from unnest(@applications::text[], @operations::text[]) as t(a, o))";
+
+    private static void AddPermissions(NpgsqlCommand command, IReadOnlyCollection<Permission> permissions)
+    {
+        command.Parameters.Add("applications", NpgsqlDbType.Array | NpgsqlDbType.Text).Value = permissions.Select(permission => permission.Application).ToArray();
+        command.Parameters.Add("operations", NpgsqlDbType.Array | NpgsqlDbType.Text).Value = permissions.Select(permission => permission.Operation).ToArray();
+    }
+
     public async Task<IReadOnlyList<CatalogEntry>> ListAsync(CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(
-            "select module, operation, kind, declared_second_factor, hardened_second_factor from reg.operations order by module, operation",
+            "select application, module, operation, kind, declared_second_factor, hardened_second_factor from reg.operations order by application, module, operation",
             connection, transaction());
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         var entries = new List<CatalogEntry>();
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
-            entries.Add(new CatalogEntry(reader.GetString("module"), reader.GetString("operation"), Names.KindOf(reader.GetString("kind")),
+            entries.Add(new CatalogEntry(reader.GetString("application"), reader.GetString("module"), reader.GetString("operation"), Names.KindOf(reader.GetString("kind")),
                 reader.GetBoolean("declared_second_factor"), reader.GetBoolean("hardened_second_factor")));
         }
         return entries;
@@ -371,11 +419,13 @@ internal sealed class CatalogRepository(NpgsqlConnection connection, Func<Npgsql
     {
         await using var command = new NpgsqlCommand(
             """
-            insert into reg.operations (operation, module, kind, declared_second_factor, hardened_second_factor)
-            select o, m, k, d, false from unnest(@operations::text[], @modules::text[], @kinds::text[], @declared::boolean[]) as t(o, m, k, d)
-            on conflict (operation) do update set module = excluded.module, kind = excluded.kind, declared_second_factor = excluded.declared_second_factor
+            insert into reg.operations (application, operation, module, kind, declared_second_factor, hardened_second_factor)
+            select a, o, m, k, d, false
+            from unnest(@applications::text[], @operations::text[], @modules::text[], @kinds::text[], @declared::boolean[]) as t(a, o, m, k, d)
+            on conflict (application, operation) do update set module = excluded.module, kind = excluded.kind, declared_second_factor = excluded.declared_second_factor
             """,
             connection, transaction());
+        command.Parameters.Add("applications", NpgsqlDbType.Array | NpgsqlDbType.Text).Value = entries.Select(e => e.Application).ToArray();
         command.Parameters.Add("operations", NpgsqlDbType.Array | NpgsqlDbType.Text).Value = entries.Select(e => e.Operation).ToArray();
         command.Parameters.Add("modules", NpgsqlDbType.Array | NpgsqlDbType.Text).Value = entries.Select(e => e.Module).ToArray();
         command.Parameters.Add("kinds", NpgsqlDbType.Array | NpgsqlDbType.Text).Value = entries.Select(e => Names.Of(e.Kind)).ToArray();
@@ -383,22 +433,22 @@ internal sealed class CatalogRepository(NpgsqlConnection connection, Func<Npgsql
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task HardenAsync(IReadOnlyCollection<string> operations, CancellationToken cancellationToken)
+    public async Task HardenAsync(IReadOnlyCollection<Permission> permissions, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(
-            "update reg.operations set hardened_second_factor = true where operation = any(@operations)",
+            $"update reg.operations set hardened_second_factor = true where {Any}",
             connection, transaction());
-        command.Parameters.Add("operations", NpgsqlDbType.Array | NpgsqlDbType.Text).Value = operations.ToArray();
+        AddPermissions(command, permissions);
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     // The roles that hold any of the operations, before they lose them.
-    public async Task<IReadOnlyList<string>> RolesHoldingAsync(IReadOnlyCollection<string> operations, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<string>> RolesHoldingAsync(IReadOnlyCollection<Permission> permissions, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(
-            "select distinct role from reg.role_operations where operation = any(@operations) order by role",
+            $"select distinct role from reg.role_operations where {Any} order by role",
             connection, transaction());
-        command.Parameters.Add("operations", NpgsqlDbType.Array | NpgsqlDbType.Text).Value = operations.ToArray();
+        AddPermissions(command, permissions);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         var roles = new List<string>();
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
@@ -407,20 +457,20 @@ internal sealed class CatalogRepository(NpgsqlConnection connection, Func<Npgsql
     }
 
     // From the roles first: the catalogue is what their rows reference.
-    public async Task RetireAsync(IReadOnlyCollection<string> operations, CancellationToken cancellationToken)
+    public async Task RetireAsync(IReadOnlyCollection<Permission> permissions, CancellationToken cancellationToken)
     {
         await using (var roles = new NpgsqlCommand(
-            "delete from reg.role_operations where operation = any(@operations)",
+            $"delete from reg.role_operations where {Any}",
             connection, transaction()))
         {
-            roles.Parameters.Add("operations", NpgsqlDbType.Array | NpgsqlDbType.Text).Value = operations.ToArray();
+            AddPermissions(roles, permissions);
             await roles.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
 
         await using var catalogue = new NpgsqlCommand(
-            "delete from reg.operations where operation = any(@operations)",
+            $"delete from reg.operations where {Any}",
             connection, transaction());
-        catalogue.Parameters.Add("operations", NpgsqlDbType.Array | NpgsqlDbType.Text).Value = operations.ToArray();
+        AddPermissions(catalogue, permissions);
         await catalogue.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 }
@@ -434,11 +484,11 @@ internal sealed class RoleRepository(NpgsqlConnection connection, Func<NpgsqlTra
     public async Task<IReadOnlyList<Role>> ListAsync(string? name, RoleScope? scope, CancellationToken cancellationToken)
     {
         // Three reads rather than one join: a role's operations and its assignable roles would multiply each other.
-        var rows = new List<(string Name, RoleScope Scope, RoleCategory Category, string DisplayName, bool Declared, CompartmentRoleSelector AssignsCompartment, bool AssignsPlatform, Audit Audit)>();
+        var rows = new List<(string Name, RoleScope Scope, RoleCategory Category, string DisplayName, bool Declared, CompartmentRoleSelector AssignsCompartment, bool AssignsPlatform, Audit Audit, string? Application)>();
         await using (var command = new NpgsqlCommand(
             $"""
             select r.role, r.scope, r.category, r.display_name, r.declared, r.assigns_compartment, r.assigns_platform,
-                   r.created_at, r.created_by, r.modified_at, r.modified_by
+                   r.created_at, r.created_by, r.modified_at, r.modified_by, r.application
             from reg.roles r
             where {Filter}
             order by r.role
@@ -451,21 +501,22 @@ internal sealed class RoleRepository(NpgsqlConnection connection, Func<NpgsqlTra
             {
                 rows.Add((reader.GetString("role"), Names.ScopeOf(reader.GetString("scope")), Names.CategoryOf(reader.GetString("category")),
                     reader.GetString("display_name"), reader.GetBoolean("declared"), Names.SelectorOf(reader.GetString("assigns_compartment")),
-                    reader.GetBoolean("assigns_platform"), Names.AuditOf(reader)));
+                    reader.GetBoolean("assigns_platform"), Names.AuditOf(reader),
+                    reader.IsDBNull("application") ? null : reader.GetString("application")));
             }
         }
 
         var operations = await ListValuesAsync(
-            $"select o.role, o.operation as value from reg.role_operations o join reg.roles r on r.role = o.role where {Filter} order by o.operation",
+            $"select o.role, o.application || ':' || o.operation as value from reg.role_operations o join reg.roles r on r.role = o.role where {Filter} order by o.application, o.operation",
             name, scope, cancellationToken).ConfigureAwait(false);
         var assignable = await ListValuesAsync(
             $"select a.role, a.assignable_role as value from reg.role_assignable_roles a join reg.roles r on r.role = a.role where {Filter} order by a.assignable_role",
             name, scope, cancellationToken).ConfigureAwait(false);
         return rows
             .Select(row => new Role(row.Name, row.Scope, row.Category, row.DisplayName, row.Declared,
-                operations.GetValueOrDefault(row.Name, []),
+                operations.GetValueOrDefault(row.Name, []).Order(StringComparer.Ordinal).Select(Permission.Parse).ToList(),
                 new AssignableRoles(row.AssignsCompartment, row.AssignsPlatform, assignable.GetValueOrDefault(row.Name, [])),
-                row.Audit))
+                row.Audit, row.Application))
             .ToList();
     }
 
@@ -473,17 +524,18 @@ internal sealed class RoleRepository(NpgsqlConnection connection, Func<NpgsqlTra
     {
         await using var command = new NpgsqlCommand(
             """
-            insert into reg.roles (role, scope, category, display_name, declared, assigns_compartment, assigns_platform,
+            insert into reg.roles (role, application, scope, category, display_name, declared, assigns_compartment, assigns_platform,
                                    created_at, created_by, modified_at, modified_by)
-            values (@role, @scope, @category, @displayName, @declared, @assignsCompartment, @assignsPlatform,
+            values (@role, @application, @scope, @category, @displayName, @declared, @assignsCompartment, @assignsPlatform,
                     @createdAt, @createdBy, @modifiedAt, @modifiedBy)
             on conflict (role) do update set
-              scope = excluded.scope, category = excluded.category, display_name = excluded.display_name, declared = excluded.declared,
+              application = excluded.application, scope = excluded.scope, category = excluded.category, display_name = excluded.display_name, declared = excluded.declared,
               assigns_compartment = excluded.assigns_compartment, assigns_platform = excluded.assigns_platform,
               modified_at = excluded.modified_at, modified_by = excluded.modified_by
             """,
             connection, transaction());
         command.Parameters.Add("role", NpgsqlDbType.Text).Value = role.Name;
+        command.Parameters.Add("application", NpgsqlDbType.Text).Value = (object?)role.Application ?? DBNull.Value;
         command.Parameters.Add("scope", NpgsqlDbType.Text).Value = Names.Of(role.Scope);
         command.Parameters.Add("category", NpgsqlDbType.Text).Value = Names.Of(role.Category);
         command.Parameters.Add("displayName", NpgsqlDbType.Text).Value = role.DisplayName;
@@ -504,13 +556,14 @@ internal sealed class RoleRepository(NpgsqlConnection connection, Func<NpgsqlTra
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task InsertOperationsAsync(string role, string[] operations, CancellationToken cancellationToken)
+    public async Task InsertOperationsAsync(string role, Permission[] permissions, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(
-            "insert into reg.role_operations (role, operation) select @role, unnest(@operations::text[])",
+            "insert into reg.role_operations (role, application, operation) select @role, a, o from unnest(@applications::text[], @operations::text[]) as t(a, o)",
             connection, transaction());
         command.Parameters.Add("role", NpgsqlDbType.Text).Value = role;
-        command.Parameters.Add("operations", NpgsqlDbType.Array | NpgsqlDbType.Text).Value = operations;
+        command.Parameters.Add("applications", NpgsqlDbType.Array | NpgsqlDbType.Text).Value = permissions.Select(permission => permission.Application).ToArray();
+        command.Parameters.Add("operations", NpgsqlDbType.Array | NpgsqlDbType.Text).Value = permissions.Select(permission => permission.Operation).ToArray();
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -742,7 +795,7 @@ internal sealed class InvitationRepository(NpgsqlConnection connection, Func<Npg
 {
     private const string Select = """
         select i.invitation_id, i.token_hash, i.compartment, i.email, i.designates_owner, i.delivery, i.issued_at, i.issued_by,
-               i.expires_at, i.accepted_at, i.accepted_by, i.revoked_at, i.revoked_by, r.role
+               i.expires_at, i.accepted_at, i.accepted_by, i.revoked_at, i.revoked_by, i.validated_at, i.validated_by, r.role
         from reg.invitations i
         left join reg.invitation_roles r on r.invitation_id = i.invitation_id
         """;
@@ -763,10 +816,10 @@ internal sealed class InvitationRepository(NpgsqlConnection connection, Func<Npg
         return (await ReadAsync(command, cancellationToken).ConfigureAwait(false)).SingleOrDefault();
     }
 
-    public async Task<IReadOnlyList<Invitation>> ListByCompartmentAsync(string compartment, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<Invitation>> ListByCompartmentAsync(string? compartment, CancellationToken cancellationToken)
     {
-        await using var command = new NpgsqlCommand($"{Select} where i.compartment = @compartment {Order}", connection, transaction());
-        command.Parameters.Add("compartment", NpgsqlDbType.Text).Value = compartment;
+        await using var command = new NpgsqlCommand($"{Select} where i.compartment = @compartment or (@compartment::text is null and i.compartment is null) {Order}", connection, transaction());
+        command.Parameters.Add("compartment", NpgsqlDbType.Text).Value = (object?)compartment ?? DBNull.Value;
         return await ReadAsync(command, cancellationToken).ConfigureAwait(false);
     }
 
@@ -774,20 +827,22 @@ internal sealed class InvitationRepository(NpgsqlConnection connection, Func<Npg
     {
         await using (var command = new NpgsqlCommand(
             """
-            insert into reg.invitations (invitation_id, token_hash, compartment, email, designates_owner, delivery, issued_at, issued_by, expires_at)
-            values (@id, @hash, @compartment, @email, @designatesOwner, @delivery, @issuedAt, @issuedBy, @expiresAt)
+            insert into reg.invitations (invitation_id, token_hash, compartment, email, designates_owner, delivery, issued_at, issued_by, expires_at, validated_at, validated_by)
+            values (@id, @hash, @compartment, @email, @designatesOwner, @delivery, @issuedAt, @issuedBy, @expiresAt, @validatedAt, @validatedBy)
             """,
             connection, transaction()))
         {
             command.Parameters.Add("id", NpgsqlDbType.Uuid).Value = invitation.InvitationId;
             command.Parameters.Add("hash", NpgsqlDbType.Text).Value = invitation.TokenHash;
-            command.Parameters.Add("compartment", NpgsqlDbType.Text).Value = invitation.Compartment.Value;
+            command.Parameters.Add("compartment", NpgsqlDbType.Text).Value = (object?)invitation.Compartment?.Value ?? DBNull.Value;
             command.Parameters.Add("email", NpgsqlDbType.Text).Value = invitation.Email;
             command.Parameters.Add("designatesOwner", NpgsqlDbType.Boolean).Value = invitation.DesignatesOwner;
             command.Parameters.Add("delivery", NpgsqlDbType.Text).Value = invitation.Delivery == InvitationDelivery.Hand ? "hand" : "email";
             command.Parameters.Add("issuedAt", NpgsqlDbType.TimestampTz).Value = Names.Utc(invitation.Issued.At);
             command.Parameters.Add("issuedBy", NpgsqlDbType.Text).Value = invitation.Issued.By.Value;
             command.Parameters.Add("expiresAt", NpgsqlDbType.TimestampTz).Value = Names.Utc(invitation.ExpiresAt);
+            command.Parameters.Add("validatedAt", NpgsqlDbType.TimestampTz).Value = invitation.Validated is { } validated ? Names.Utc(validated.At) : DBNull.Value;
+            command.Parameters.Add("validatedBy", NpgsqlDbType.Text).Value = (object?)invitation.Validated?.By.Value ?? DBNull.Value;
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
 
@@ -840,29 +895,32 @@ internal sealed class InvitationRepository(NpgsqlConnection connection, Func<Npg
     private static async Task<IReadOnlyList<Invitation>> ReadAsync(NpgsqlCommand command, CancellationToken cancellationToken)
     {
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        var rows = new List<(Guid InvitationId, string TokenHash, string Compartment, string Email, bool DesignatesOwner, string Delivery,
+        var rows = new List<(Guid InvitationId, string TokenHash, string? Compartment, string Email, bool DesignatesOwner, string Delivery,
             DateTimeOffset IssuedAt, string IssuedBy, DateTimeOffset ExpiresAt, DateTimeOffset? AcceptedAt, string? AcceptedBy,
-            DateTimeOffset? RevokedAt, string? RevokedBy, string? Role)>();
+            DateTimeOffset? RevokedAt, string? RevokedBy, DateTimeOffset? ValidatedAt, string? ValidatedBy, string? Role)>();
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
-            rows.Add((reader.GetGuid("invitation_id"), reader.GetString("token_hash"), reader.GetString("compartment"), reader.GetString("email"),
+            rows.Add((reader.GetGuid("invitation_id"), reader.GetString("token_hash"), reader.IsDBNull("compartment") ? null : reader.GetString("compartment"), reader.GetString("email"),
                 reader.GetBoolean("designates_owner"), reader.GetString("delivery"),
                 reader.GetFieldValue<DateTimeOffset>("issued_at"), reader.GetString("issued_by"), reader.GetFieldValue<DateTimeOffset>("expires_at"),
                 reader.IsDBNull("accepted_at") ? null : reader.GetFieldValue<DateTimeOffset>("accepted_at"),
                 reader.IsDBNull("accepted_by") ? null : reader.GetString("accepted_by"),
                 reader.IsDBNull("revoked_at") ? null : reader.GetFieldValue<DateTimeOffset>("revoked_at"),
                 reader.IsDBNull("revoked_by") ? null : reader.GetString("revoked_by"),
+                reader.IsDBNull("validated_at") ? null : reader.GetFieldValue<DateTimeOffset>("validated_at"),
+                reader.IsDBNull("validated_by") ? null : reader.GetString("validated_by"),
                 reader.IsDBNull("role") ? null : reader.GetString("role")));
         }
         return rows.GroupBy(row => row.InvitationId).Select(group =>
         {
             var first = group.First();
-            return new Invitation(first.InvitationId, first.TokenHash, Compartment.Parse(first.Compartment), first.Email,
+            return new Invitation(first.InvitationId, first.TokenHash, first.Compartment is null ? null : Compartment.Parse(first.Compartment), first.Email,
                 group.Where(row => row.Role is not null).Select(row => row.Role!).ToList(), first.DesignatesOwner,
                 first.Delivery == "hand" ? InvitationDelivery.Hand : InvitationDelivery.Email,
                 new Stamp(Utc(first.IssuedAt), Actor.Parse(first.IssuedBy)), Utc(first.ExpiresAt),
                 first.AcceptedAt is { } accepted ? Utc(accepted) : null, first.AcceptedBy,
-                first.RevokedAt is { } revoked ? new Stamp(Utc(revoked), Actor.Parse(first.RevokedBy!)) : null);
+                first.RevokedAt is { } revoked ? new Stamp(Utc(revoked), Actor.Parse(first.RevokedBy!)) : null,
+                first.ValidatedAt is { } validated ? new Stamp(Utc(validated), Actor.Parse(first.ValidatedBy!)) : null);
         }).ToList();
     }
 
@@ -872,7 +930,10 @@ internal sealed class InvitationRepository(NpgsqlConnection connection, Func<Npg
 /// <summary>The rows of <c>reg.pending_acts</c>.</summary>
 internal sealed class PendingActRepository(NpgsqlConnection connection, Func<NpgsqlTransaction?> transaction)
 {
-    // The definition as JSON, in the names of the routes.
+    private sealed record InvitationJson(string Email, string[] Roles, string Delivery);
+
+    // The definition as JSON, in the names of the routes. An act of before Registry 8 names its operations without an
+    // application: they are the base's, as its script gave it those of the catalogue.
     private sealed record DefinitionJson(string Scope, string Category, string DisplayName, string[] Operations, string AssignsCompartment, bool AssignsPlatform, string[] AssignableRoles);
 
     public async Task<IReadOnlyList<PendingAct>> ListAsync(Guid? actId, CancellationToken cancellationToken)
@@ -880,7 +941,7 @@ internal sealed class PendingActRepository(NpgsqlConnection connection, Func<Npg
         await using var command = new NpgsqlCommand(
             """
             select act_id, kind, subject, role, compartment, definition::text, proposed_at, proposed_by, expires_at, validated_at,
-                   validated_by, rejected_at, rejected_by, consumed_at
+                   validated_by, rejected_at, rejected_by, consumed_at, invitation::text
             from reg.pending_acts
             where (@actId::uuid is null or act_id = @actId) order by proposed_at desc, act_id
             """,
@@ -897,8 +958,8 @@ internal sealed class PendingActRepository(NpgsqlConnection connection, Func<Npg
     {
         await using var command = new NpgsqlCommand(
             """
-            insert into reg.pending_acts (act_id, kind, subject, role, compartment, definition, proposed_at, proposed_by, expires_at)
-            values (@id, @kind, @subject, @role, @compartment, @definition::jsonb, @proposedAt, @proposedBy, @expiresAt)
+            insert into reg.pending_acts (act_id, kind, subject, role, compartment, definition, invitation, proposed_at, proposed_by, expires_at)
+            values (@id, @kind, @subject, @role, @compartment, @definition::jsonb, @invitation::jsonb, @proposedAt, @proposedBy, @expiresAt)
             """,
             connection, transaction());
         command.Parameters.Add("id", NpgsqlDbType.Uuid).Value = act.ActId;
@@ -908,6 +969,9 @@ internal sealed class PendingActRepository(NpgsqlConnection connection, Func<Npg
         command.Parameters.Add("compartment", NpgsqlDbType.Text).Value = (object?)act.Compartment?.Value ?? DBNull.Value;
         command.Parameters.Add("definition", NpgsqlDbType.Text).Value = act.Definition is { } definition
             ? JsonSerializer.Serialize(ToJson(act.Scope!.Value, definition))
+            : DBNull.Value;
+        command.Parameters.Add("invitation", NpgsqlDbType.Text).Value = act.Invitation is { } invitation
+            ? JsonSerializer.Serialize(new InvitationJson(invitation.Email, invitation.Roles.ToArray(), invitation.Delivery == InvitationDelivery.Hand ? "hand" : "email"))
             : DBNull.Value;
         command.Parameters.Add("proposedAt", NpgsqlDbType.TimestampTz).Value = Names.Utc(act.Proposed.At);
         command.Parameters.Add("proposedBy", NpgsqlDbType.Text).Value = act.Proposed.By.Value;
@@ -928,21 +992,31 @@ internal sealed class PendingActRepository(NpgsqlConnection connection, Func<Npg
         return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
     }
 
-    // One statement: the act is validated, for this person and this author, open and not spent — then spent.
-    public async Task<bool> ConsumeAsync(Guid id, string subject, string proposedBy, DateTimeOffset now, CancellationToken cancellationToken)
+    // One statement: the act is validated, for this person or for nobody named, and this author, open and not spent — then spent.
+    public async Task<bool> ConsumeAsync(Guid id, PendingActKind kind, string? subject, string proposedBy, DateTimeOffset now, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(
             """
             update reg.pending_acts set consumed_at = @now
-            where act_id = @id and kind = 'hand_delivery' and subject = @subject and proposed_by = @proposedBy
+            where act_id = @id and kind = @kind and (subject = @subject or (@subject::text is null and subject is null)) and proposed_by = @proposedBy
               and validated_at is not null and consumed_at is null and expires_at > @now
             """,
             connection, transaction());
         command.Parameters.Add("id", NpgsqlDbType.Uuid).Value = id;
-        command.Parameters.Add("subject", NpgsqlDbType.Text).Value = subject;
+        command.Parameters.Add("kind", NpgsqlDbType.Text).Value = KindOf(kind);
+        command.Parameters.Add("subject", NpgsqlDbType.Text).Value = (object?)subject ?? DBNull.Value;
         command.Parameters.Add("proposedBy", NpgsqlDbType.Text).Value = proposedBy;
         command.Parameters.Add("now", NpgsqlDbType.TimestampTz).Value = Names.Utc(now);
         return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
+    }
+
+    public async Task<int> DeleteInvitationsBeforeAsync(DateTimeOffset before, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            "delete from reg.pending_acts where kind = 'operator_invitation' and expires_at < @before",
+            connection, transaction());
+        command.Parameters.Add("before", NpgsqlDbType.TimestampTz).Value = Names.Utc(before);
+        return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private static string KindOf(PendingActKind kind) => kind switch
@@ -951,6 +1025,7 @@ internal sealed class PendingActRepository(NpgsqlConnection connection, Func<Npg
         PendingActKind.RoleDefinition => "role_definition",
         PendingActKind.OwnershipRescue => "ownership_rescue",
         PendingActKind.HandDelivery => "hand_delivery",
+        PendingActKind.OperatorInvitation => "operator_invitation",
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown act."),
     };
 
@@ -963,27 +1038,32 @@ internal sealed class PendingActRepository(NpgsqlConnection connection, Func<Npg
             "role_definition" => PendingActKind.RoleDefinition,
             "ownership_rescue" => PendingActKind.OwnershipRescue,
             "hand_delivery" => PendingActKind.HandDelivery,
+            "operator_invitation" => PendingActKind.OperatorInvitation,
             _ => throw new InvalidOperationException($"reg.pending_acts holds the kind '{name}', which this package does not know."),
         };
         var json = row.IsDBNull("definition") ? null : JsonSerializer.Deserialize<DefinitionJson>(row.GetString("definition"));
+        var invitation = row.IsDBNull("invitation") ? null : JsonSerializer.Deserialize<InvitationJson>(row.GetString("invitation"));
         return new PendingAct(row.GetGuid("act_id"), kind,
             row.IsDBNull("subject") ? null : row.GetString("subject"),
             row.IsDBNull("role") ? null : row.GetString("role"),
             row.IsDBNull("compartment") ? null : Compartment.Parse(row.GetString("compartment")),
             json is null ? null : Names.ScopeOf(json.Scope),
-            json is null ? null : new RoleDefinition(Names.CategoryOf(json.Category), json.DisplayName, json.Operations,
+            json is null ? null : new RoleDefinition(Names.CategoryOf(json.Category), json.DisplayName,
+                json.Operations.Select(text => Permission.Parse(text.Contains(':', StringComparison.Ordinal) ? text : $"{BaseApplication.Code}:{text}")).ToList(),
                 new AssignableRoles(Names.SelectorOf(json.AssignsCompartment), json.AssignsPlatform, json.AssignableRoles)),
             new Stamp(Utc(row.GetFieldValue<DateTimeOffset>("proposed_at")), Actor.Parse(row.GetString("proposed_by"))),
             Utc(row.GetFieldValue<DateTimeOffset>("expires_at")),
             row.IsDBNull("validated_at") ? null : new Stamp(Utc(row.GetFieldValue<DateTimeOffset>("validated_at")), Actor.Parse(row.GetString("validated_by"))),
             row.IsDBNull("rejected_at") ? null : new Stamp(Utc(row.GetFieldValue<DateTimeOffset>("rejected_at")), Actor.Parse(row.GetString("rejected_by"))),
-            row.IsDBNull("consumed_at") ? null : Utc(row.GetFieldValue<DateTimeOffset>("consumed_at")));
+            row.IsDBNull("consumed_at") ? null : Utc(row.GetFieldValue<DateTimeOffset>("consumed_at")),
+            invitation is null ? null : new OperatorInvitation(invitation.Email, invitation.Roles, invitation.Delivery == "hand" ? InvitationDelivery.Hand : InvitationDelivery.Email));
     }
 
     private static DefinitionJson ToJson(RoleScope scope, RoleDefinition definition)
     {
         var assignable = definition.Assignable ?? Stellaegis.Registry.AssignableRoles.None;
-        return new DefinitionJson(Names.Of(scope), Names.Of(definition.Category), definition.DisplayName, definition.Operations.ToArray(),
+        return new DefinitionJson(Names.Of(scope), Names.Of(definition.Category), definition.DisplayName,
+            definition.Permissions.Select(permission => permission.ToString()).ToArray(),
             Names.Of(assignable.Compartment), assignable.AllPlatform, assignable.Roles.ToArray());
     }
 

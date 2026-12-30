@@ -6,14 +6,14 @@
 //
 //   dotnet run -- install --admin-email admin@acme.test
 //       creates the database and the application's role if missing, installs the four schemas under the
-//       administration connection, records the catalogue of the operations the modules declare, re-applies the
-//       declared roles, creates the first administrator in Identity without a password and records them in the
-//       registry, creates the compartment with them as its owner, makes them administrator of the platform —
-//       which the registry projects into Access —, declares the public client of the desktop, provisions the
+//       administration connection, installs the two applications of this host from their manifests — the base, the
+//       inventory: their operations, their roles —, creates the first administrator in Identity without a password and
+//       records them in the registry, creates the compartment with them as its owner, makes them administrator of the
+//       platform — which the registry projects into Access —, declares the client of the desktop, provisions the
 //       credentials of the inventory, and prints the administrator's activation link. Run again, it changes nothing.
 //   dotnet run -- validate [<act-id> [--reject]]
-//       lists the sensitive acts waiting — a platform role, the definition of a role, a rescue —, or validates or
-//       rejects one, under the administration connection: the second channel a stolen web access does not reach.
+//       lists the sensitive acts waiting — a platform role, the definition of a role, the invitation of an operator, a
+//       rescue —, or validates or rejects one, under the administration connection: the second channel a stolen web access does not reach.
 //   dotnet run
 //       verifies the four schemas under the application's role, then serves.
 //
@@ -76,8 +76,8 @@ builder.Services.AddStellaegisIssuerPages(builder.Configuration);
 builder.Services.AddStellaegisBearer(builder.Configuration);
 
 // 3. The decision point, on the same PostgreSQL (Stellaegis:Access:PostgreSQL), as the rights system of this host:
-//    every policy named after an operation — of the inventory, of the accounts, of the issuer, of the registry, of
-//    Access itself — is answered by a decision on the actor, the space and the operation of the request.
+//    every policy named after a permission — an operation in an application, inventory:items.read or
+//    stellaegis:users.read — is answered by a decision on the actor, the space and the operation of the request.
 builder.Services.AddStellaegisAccessPostgreSQL(builder.Configuration);
 builder.Services.AddStellaegisAccessPolicies();
 
@@ -128,21 +128,21 @@ app.UseAuthorization();
 app.MapStellaegisIdentityPages();   // /login, /register, /account/… — and /account/sessions, the issuer's page
 app.MapStellaegisIssuer();          // /connect/authorize, /connect/logout; /connect/token is OpenIddict's own
 
-// Every group under one convention: a policy per operation, which Access answers.
-app.MapGroup("/api").MapInventoryEndpoints()
-    .RequireAuthorizationPerOperation(operation => operation.ToString());
-app.MapGroup("/api/admin").MapInventoryAdminEndpoints()
-    .RequireAuthorizationPerOperation(operation => operation.ToString());
-app.MapGroup("/api/admin").MapIdentityAdminEndpoints()
-    .RequireAuthorizationPerOperation(operation => operation.ToString());
-app.MapGroup("/api/admin").MapIssuerAdminEndpoints()
-    .RequireAuthorizationPerOperation(operation => operation.ToString());
-app.MapGroup("/api/admin").MapAccessDecisionEndpoints()
-    .RequireAuthorizationPerOperation(operation => operation.ToString());
-app.MapGroup("/api/admin").MapAccessProjectionEndpoints()
-    .RequireAuthorizationPerOperation(operation => operation.ToString());
-app.MapGroup("/api/admin").MapRegistryAdminEndpoints()
-    .RequireAuthorizationPerOperation(operation => operation.ToString());
+// Each group says which application it belongs to, under one convention: a policy per permission, which Access answers.
+app.MapGroup("/api").OfApplication(SampleApplications.Inventory).MapInventoryEndpoints()
+    .RequireAuthorizationPerPermission();
+app.MapGroup("/api/admin").OfApplication(SampleApplications.Inventory).MapInventoryAdminEndpoints()
+    .RequireAuthorizationPerPermission();
+
+// The administration of the base, for its operators.
+var administration = app.MapGroup("/api/admin").OfApplication(SampleApplications.Base);
+administration.MapIdentityAdminEndpoints();
+administration.MapIssuerAdminEndpoints();
+administration.MapAccessProjectionEndpoints();
+administration.MapRegistryAdminEndpoints();
+administration.MapRegistryInvitationEndpoints();
+administration.RequireAuthorizationPerPermission();
+app.MapGroup("/api/admin").MapAccessDecisionEndpoints();   // who may ask depends on the question: Access decides it itself
 
 app.Run();
 return 0;

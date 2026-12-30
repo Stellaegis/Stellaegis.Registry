@@ -37,9 +37,53 @@ public sealed record TransferSummary(string Compartment, string From, string To,
         => new(transfer.Compartment.Value, transfer.From, transfer.To, transfer.Kept.ToArray(), transfer.Proposed.At, transfer.ExpiresAt);
 }
 
+/// <summary>An application that shares the base, as the routes answer it.</summary>
+/// <param name="Application">Its code, in every right it gives.</param>
+/// <param name="Names">What people call it, by language.</param>
+/// <param name="Version">The version installed.</param>
+/// <param name="ModifiedAt">When its manifest was last installed with a change.</param>
+public sealed record ApplicationSummary(string Application, IReadOnlyDictionary<string, string> Names, string Version, DateTimeOffset ModifiedAt)
+{
+    internal static ApplicationSummary Of(ApplicationRecord record) => new(record.Code, record.Names, record.Version, record.Audit.Modified.At);
+}
+
+/// <summary>An operation in an application, as the routes read and write it: what a role holds.</summary>
+/// <param name="Application">The code of the application, <c>invoicing</c>.</param>
+/// <param name="Operation">The identity of the operation, <c>documents.read</c>.</param>
+public sealed record PermissionBody(string Application, string Operation)
+{
+    internal static PermissionBody Of(Permission permission) => new(permission.Application, permission.Operation);
+
+    internal static bool TryRead(PermissionBody?[] bodies, out List<Permission> permissions)
+    {
+        permissions = [];
+        foreach (var body in bodies)
+        {
+            if (!Permission.TryOf(body?.Application, body?.Operation, out var permission))
+                return false;
+            permissions.Add(permission);
+        }
+        return true;
+    }
+}
+
+/// <summary>What an act proposes a role to be, for whoever validates it to read.</summary>
+/// <param name="Scope">Where it is held: <c>compartment</c> or <c>platform</c>.</param>
+/// <param name="Category">What it is for: <c>administration</c> or <c>business</c>.</param>
+/// <param name="DisplayName">What people would call it.</param>
+/// <param name="Operations">The operations it would hold.</param>
+/// <param name="Assignable">The roles it would let its holder assign.</param>
+public sealed record ProposedRole(string Scope, string Category, string DisplayName, PermissionBody[] Operations, AssignableRolesBody Assignable);
+
+/// <summary>What an act proposes an operator to be invited with.</summary>
+/// <param name="Email">The address invited.</param>
+/// <param name="Roles">The platform roles it gives.</param>
+/// <param name="Delivery"><c>email</c>, or <c>hand</c>: its author collects the link once it is validated.</param>
+public sealed record ProposedInvitation(string Email, string[] Roles, string Delivery);
+
 /// <summary>An act waiting for its validation, or closed, as the routes answer it.</summary>
 /// <param name="ActId">Its identity, to validate or reject it by.</param>
-/// <param name="Kind"><c>platform_role</c>, <c>role_definition</c>, <c>ownership_rescue</c> or <c>hand_delivery</c>.</param>
+/// <param name="Kind"><c>platform_role</c>, <c>role_definition</c>, <c>ownership_rescue</c>, <c>hand_delivery</c> or <c>operator_invitation</c>.</param>
 /// <param name="Subject">The user it concerns, or <see langword="null"/>.</param>
 /// <param name="Role">The role it assigns or defines, or <see langword="null"/>.</param>
 /// <param name="Compartment">The compartment it rescues, or <see langword="null"/>.</param>
@@ -48,9 +92,12 @@ public sealed record TransferSummary(string Compartment, string From, string To,
 /// <param name="ExpiresAt">When it lapses, unvalidated.</param>
 /// <param name="ValidatedBy">Who validated it, or <see langword="null"/>.</param>
 /// <param name="RejectedBy">Who rejected it, or <see langword="null"/>.</param>
+/// <param name="ConsumedAt">When its author spent it once validated, or <see langword="null"/>.</param>
+/// <param name="Definition">The role it proposes, or <see langword="null"/>.</param>
+/// <param name="Invitation">The invitation it proposes, or <see langword="null"/>.</param>
 public sealed record PendingActSummary(
     Guid ActId, string Kind, string? Subject, string? Role, string? Compartment, DateTimeOffset ProposedAt, string ProposedBy,
-    DateTimeOffset ExpiresAt, string? ValidatedBy, string? RejectedBy)
+    DateTimeOffset ExpiresAt, string? ValidatedBy, string? RejectedBy, DateTimeOffset? ConsumedAt, ProposedRole? Definition, ProposedInvitation? Invitation)
 {
     internal static PendingActSummary Of(PendingAct act)
         => new(act.ActId, act.Kind switch
@@ -58,9 +105,17 @@ public sealed record PendingActSummary(
                 PendingActKind.PlatformRole => "platform_role",
                 PendingActKind.RoleDefinition => "role_definition",
                 PendingActKind.OwnershipRescue => "ownership_rescue",
+                PendingActKind.OperatorInvitation => "operator_invitation",
                 _ => "hand_delivery",
             }, act.Subject, act.Role, act.Compartment?.Value, act.Proposed.At, act.Proposed.By.Value, act.ExpiresAt,
-            act.Validated?.By.Value, act.Rejected?.By.Value);
+            act.Validated?.By.Value, act.Rejected?.By.Value, act.ConsumedAt,
+            act.Definition is { } definition
+                ? new ProposedRole(Statuses.Of(act.Scope!.Value), Statuses.Of(definition.Category), definition.DisplayName,
+                    definition.Permissions.Select(PermissionBody.Of).ToArray(), AssignableRolesBody.Of(definition.Assignable ?? AssignableRoles.None))
+                : null,
+            act.Invitation is { } invitation
+                ? new ProposedInvitation(invitation.Email, invitation.Roles.ToArray(), invitation.Delivery.ToString().ToLowerInvariant())
+                : null);
 }
 
 /// <summary>The body of a proposal of transfer.</summary>
@@ -89,21 +144,24 @@ public sealed record UserSummary(string Subject, string Email, string DisplayNam
 }
 
 /// <summary>An operation of the catalogue, as the administration routes answer it.</summary>
+/// <param name="Application">The application that mounts the module.</param>
 /// <param name="Module">The module that declares it.</param>
 /// <param name="Operation">Its identity, <c>target.name</c>.</param>
 /// <param name="Kind">What it does to the data: <c>read</c>, <c>write</c> or <c>delete</c>.</param>
-public sealed record CatalogEntrySummary(string Module, string Operation, string Kind)
+/// <param name="RequiresSecondFactor">Whether exercising it in a compartment requires a second factor.</param>
+public sealed record CatalogEntrySummary(string Application, string Module, string Operation, string Kind, bool RequiresSecondFactor)
 {
     internal static CatalogEntrySummary Of(CatalogEntry entry)
-        => new(entry.Module, entry.Operation, entry.Kind.ToString().ToLowerInvariant());
+        => new(entry.Application, entry.Module, entry.Operation, entry.Kind.ToString().ToLowerInvariant(), entry.RequiresSecondFactor);
 }
 
 /// <summary>A role with its operations, as the administration routes answer it.</summary>
 /// <param name="Name">Its name.</param>
 /// <param name="Scope">Where it is held: <c>compartment</c> or <c>platform</c>.</param>
 /// <param name="DisplayName">What people call it.</param>
-/// <param name="Declared">Whether the application declares it in code — then it cannot be deleted.</param>
-/// <param name="Operations">The identities of its operations.</param>
+/// <param name="Declared">Whether an application declares it — then it cannot be deleted.</param>
+/// <param name="Application">The application that declares it, or declared it; <see langword="null"/> for a role made by hand and for the role of the owner.</param>
+/// <param name="Operations">Its operations, each in its application.</param>
 /// <param name="Category">What it is for: <c>administration</c> or <c>business</c>.</param>
 /// <param name="Assignable">The roles it lets its holder assign.</param>
 /// <param name="CreatedAt">When it was created.</param>
@@ -111,11 +169,11 @@ public sealed record CatalogEntrySummary(string Module, string Operation, string
 /// <param name="ModifiedAt">When it was last changed.</param>
 /// <param name="ModifiedBy">Who last changed it.</param>
 public sealed record RoleSummary(
-    string Name, string Scope, string DisplayName, bool Declared, string[] Operations, string Category, AssignableRolesBody Assignable,
+    string Name, string Scope, string DisplayName, bool Declared, string? Application, PermissionBody[] Operations, string Category, AssignableRolesBody Assignable,
     DateTimeOffset CreatedAt, string CreatedBy, DateTimeOffset ModifiedAt, string ModifiedBy)
 {
     internal static RoleSummary Of(Role role)
-        => new(role.Name, Statuses.Of(role.Scope), role.DisplayName, role.Declared, role.Operations.ToArray(),
+        => new(role.Name, Statuses.Of(role.Scope), role.DisplayName, role.Declared, role.Application, role.Permissions.Select(PermissionBody.Of).ToArray(),
             Statuses.Of(role.Category), AssignableRolesBody.Of(role.Assignable),
             role.Audit.Created.At, role.Audit.Created.By.Value, role.Audit.Modified.At, role.Audit.Modified.By.Value);
 }
@@ -144,19 +202,19 @@ public sealed record AssignableRolesBody(string Compartment, bool Platform, stri
 /// <param name="Scope">Where it is held: <c>compartment</c> or <c>platform</c>.</param>
 /// <param name="Category">What it is for: <c>administration</c> or <c>business</c>.</param>
 /// <param name="DisplayName">What people call it.</param>
-/// <param name="Operations">The identities of its operations, each in the catalogue.</param>
+/// <param name="Operations">Its operations, each in its application and in the catalogue.</param>
 /// <param name="Assignable">The roles it lets its holder assign; none when absent.</param>
 public sealed record CreateRoleRequest(
-    string Name, string Scope, string Category, string DisplayName, string[] Operations,
+    string Name, string Scope, string Category, string DisplayName, PermissionBody[] Operations,
     AssignableRolesBody? Assignable = null);
 
 /// <summary>The body of the change of a role: its definition, replaced as a whole.</summary>
 /// <param name="Category">What it is for: <c>administration</c> or <c>business</c>.</param>
 /// <param name="DisplayName">What people call it from now on.</param>
-/// <param name="Operations">The identities of its operations, each in the catalogue.</param>
+/// <param name="Operations">Its operations, each in its application and in the catalogue.</param>
 /// <param name="Assignable">The roles it lets its holder assign; none when absent.</param>
 public sealed record UpdateRoleRequest(
-    string Category, string DisplayName, string[] Operations,
+    string Category, string DisplayName, PermissionBody[] Operations,
     AssignableRolesBody? Assignable = null);
 
 /// <summary>A member of a compartment with their roles there, as the administration routes answer them.</summary>

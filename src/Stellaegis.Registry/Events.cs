@@ -46,8 +46,8 @@ public sealed record InvitationAcceptedEvent : IEvent
     /// <summary>The invitation.</summary>
     public required Guid InvitationId { get; init; }
 
-    /// <summary>The compartment it admitted to.</summary>
-    public required Compartment Compartment { get; init; }
+    /// <summary>The compartment it admitted to, or <see langword="null"/> for the platform: a new operator.</summary>
+    public required Compartment? Compartment { get; init; }
 
     /// <summary>The account that accepted it.</summary>
     public required string Subject { get; init; }
@@ -123,6 +123,22 @@ public sealed record RoleChangedEvent : IEvent
     public required bool Exists { get; init; }
 
     /// <summary>Who made the change.</summary>
+    public required Actor By { get; init; }
+}
+
+/// <summary>Published when the manifest of an application was installed and changed something.</summary>
+public sealed record ApplicationInstalledEvent : IEvent
+{
+    /// <inheritdoc/>
+    public required DateTimeOffset OccurredAt { get; init; }
+
+    /// <summary>The code of the application.</summary>
+    public required string Application { get; init; }
+
+    /// <summary>The version installed.</summary>
+    public required string Version { get; init; }
+
+    /// <summary>The installation.</summary>
     public required Actor By { get; init; }
 }
 

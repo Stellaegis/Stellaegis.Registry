@@ -140,6 +140,21 @@ public static class RegistryErrors
     /// <summary>The code of <see cref="UnknownOperation"/>.</summary>
     public const string UnknownOperationCode = "Catalog.UnknownOperation";
 
+    /// <summary>The code of <see cref="ManifestInvalid"/>.</summary>
+    public const string ManifestInvalidCode = "Application.ManifestInvalid";
+
+    /// <summary>The code of <see cref="ManifestOlder"/>.</summary>
+    public const string ManifestOlderCode = "Application.ManifestOlder";
+
+    /// <summary>The code of <see cref="ActNotValidated"/>.</summary>
+    public const string ActNotValidatedCode = "Act.NotValidated";
+
+    /// <summary>The code of <see cref="AlreadyOperator"/>.</summary>
+    public const string AlreadyOperatorCode = "Invitation.AlreadyOperator";
+
+    /// <summary>The code of <see cref="InvitationWithoutRole"/>.</summary>
+    public const string InvitationWithoutRoleCode = "Invitation.WithoutRole";
+
     /// <summary>The code of <see cref="NotMember"/>.</summary>
     public const string NotMemberCode = "Membership.NotMember";
 
@@ -321,6 +336,26 @@ public static class RegistryErrors
     /// <summary>The operation is not in the catalogue: no module declares it.</summary>
     public static Error UnknownOperation(string operation)
         => Error.Validation(UnknownOperationCode, $"Operation '{operation}' is not in the catalogue: no module declares it.");
+
+    /// <summary>The manifest of an application does not hold: nothing of it is installed.</summary>
+    public static Error ManifestInvalid(string why)
+        => Error.Validation(ManifestInvalidCode, $"The manifest is refused: {why}.");
+
+    /// <summary>The manifest is older than the one in place, which is taken only on an explicit demand.</summary>
+    public static Error ManifestOlder(string application, string version, string inPlace)
+        => Error.PreconditionFailed(ManifestOlderCode, $"Version {version} of '{application}' is older than {inPlace}, which is in place.");
+
+    /// <summary>The act still waits for its validation: its author has nothing to collect yet.</summary>
+    public static Error ActNotValidated()
+        => Error.PreconditionFailed(ActNotValidatedCode, "The act still waits for its validation.");
+
+    /// <summary>The person invited is an operator already: their roles change by a direct assignment.</summary>
+    public static Error AlreadyOperator(string email)
+        => Error.Conflict(AlreadyOperatorCode, $"'{email}' is an operator already; assign their platform roles directly.");
+
+    /// <summary>An operator is invited with a role at least: one without a role is no operator.</summary>
+    public static Error InvitationWithoutRole()
+        => Error.Validation(InvitationWithoutRoleCode, "An operator is invited with at least one platform role.");
 
     /// <summary>The user is not a member of the compartment.</summary>
     public static Error NotMember(string subject, Compartment compartment)

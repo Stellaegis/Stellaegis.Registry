@@ -1,16 +1,20 @@
 using System.Data.Common;
 using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Stellaegis.Primitives;
 using Stellaegis.Primitives.Data;
+using Stellaegis.Registry.PostgreSQL;
+using Stellaegis.Registry.SqlServer;
 using PostgreSqlDatabase = Stellaegis.Registry.PostgreSQL.RegistryDatabase;
 using SqlServerDatabase = Stellaegis.Registry.SqlServer.RegistryDatabase;
 
 namespace Stellaegis.Registry.Tests;
 
 /// <summary>
-/// A database installed by Registry 6 — the script 0001 alone — takes the script 0002 by running the installation
-/// again, as an installer upgrading does, and refuses the application until it has; an act waiting stays as it was.
+/// A database installed by an earlier version — Registry 6, the script 0001 alone; Registry 7, two scripts — takes those
+/// it lacks by running the installation again, as an installer upgrading does, and refuses the application until it has;
+/// what it held is there as it was.
 /// Each engine in a database of its own, created and dropped by the test.
 /// </summary>
 public abstract class UpgradeTests
@@ -21,8 +25,14 @@ public abstract class UpgradeTests
     /// <summary>The full declaration of the engine.</summary>
     protected abstract ModuleDatabase Declaration { get; }
 
-    /// <summary>The same declaration, as Registry 6 shipped it: the script 0001 alone.</summary>
-    protected abstract ModuleDatabase Version6 { get; }
+    /// <summary>The same declaration, as an earlier version shipped it: its first <paramref name="scripts"/> scripts.</summary>
+    protected abstract ModuleDatabase Earlier(int scripts);
+
+    /// <summary>Registers the stores of the engine on the database of the test.</summary>
+    protected abstract void AddStores(IServiceCollection services, string server);
+
+    /// <summary>The boolean true, and false, in the SQL of the engine.</summary>
+    protected abstract (string True, string False) Booleans { get; }
 
     /// <summary>The expression of the current time, and of a week later, in the SQL of the engine.</summary>
     protected abstract (string Now, string Later) Times { get; }
@@ -51,7 +61,7 @@ public abstract class UpgradeTests
     protected const string Database = "stellaegis_registry_upgrade_tests";
 
     [Fact]
-    public async Task A_database_of_Registry_6_takes_the_script_0002_by_installing_again()
+    public async Task A_database_of_Registry_6_takes_the_scripts_it_lacks_by_installing_again()
     {
         var server = Environment.GetEnvironmentVariable(Variable);
         Assert.SkipWhen(string.IsNullOrWhiteSpace(server), $"{Variable} is not set.");
@@ -63,7 +73,7 @@ public abstract class UpgradeTests
         await CreateDatabaseAsync(server!);
         try
         {
-            await DatabaseLifecycle.InstallAsync([Version6], Fixtures.Frame, Open, AppRole, Actor.Job("tests"), ct);
+            await DatabaseLifecycle.InstallAsync([Earlier(1)], Fixtures.Frame, Open, AppRole, Actor.Job("tests"), ct);
             await ExecuteAsync(server!, "insert into reg.users (subject, email, display_name, status, created_at, created_by, modified_at, modified_by) "
                 + $"values ('{Fixtures.Jane}', 'jane@acme.test', 'Jane', 'active', {now}, 'job:tests', {now}, 'job:tests')", ct);
             await ExecuteAsync(server!, "insert into reg.pending_acts (act_id, kind, subject, role, proposed_at, proposed_by, expires_at) "
@@ -73,7 +83,7 @@ public abstract class UpgradeTests
             Assert.Contains("0002_reg.sql", refused.Message);
 
             var report = await DatabaseLifecycle.InstallAsync([Declaration], Fixtures.Frame, Open, AppRole, Actor.Job("tests"), ct);
-            Assert.Equal(["registry: 0002_reg.sql"], report.Applied);
+            Assert.Equal(["registry: 0002_reg.sql", "registry: 0003_reg.sql"], report.Applied);
             await DatabaseLifecycle.VerifyAsync([Declaration], Fixtures.Frame, OpenApplication, ct);
 
             // The act waiting is there as it was; a hand delivery is one now.
@@ -81,6 +91,72 @@ public abstract class UpgradeTests
             await ExecuteAsync(server!, "insert into reg.pending_acts (act_id, kind, subject, proposed_at, proposed_by, expires_at) "
                 + $"values ('{Guid.NewGuid()}', 'hand_delivery', '{Fixtures.Jane}', {now}, 'job:tests', {later})", ct);
             Assert.Equal(2, await CountAsync(server!, "select count(*) from reg.pending_acts", ct));
+        }
+        finally
+        {
+            await DropDatabaseAsync(server!);
+        }
+    }
+
+    [Fact]
+    public async Task What_a_database_of_Registry_7_holds_belongs_to_the_base_until_each_application_declares_its_own()
+    {
+        var server = Environment.GetEnvironmentVariable(Variable);
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(server), $"{Variable} is not set.");
+        var ct = TestContext.Current.CancellationToken;
+        Task<DbConnection> Open(ModuleDatabase _, CancellationToken token) => OpenAsync(server!, token);
+        var (now, later) = Times;
+        var (yes, no) = Booleans;
+        var trace = $"{now}, 'job:tests', {now}, 'job:tests'";
+        var act = Guid.NewGuid();
+
+        await CreateDatabaseAsync(server!);
+        try
+        {
+            await DatabaseLifecycle.InstallAsync([Earlier(2)], Fixtures.Frame, Open, AppRole, Actor.Job("tests"), ct);
+            foreach (var sql in new[]
+            {
+                $"insert into reg.operations (operation, module, kind, declared_second_factor, hardened_second_factor) values ('items.read', 'inventory', 'read', {no}, {yes}), ('operators.read', 'registry', 'read', {no}, {no})",
+                $"insert into reg.roles (role, scope, category, display_name, declared, assigns_compartment, assigns_platform, created_at, created_by, modified_at, modified_by) values "
+                + $"('reader', 'compartment', 'business', 'Reader', {yes}, 'none', {no}, {trace}), ('desk', 'compartment', 'business', 'Desk', {no}, 'none', {no}, {trace}), "
+                + $"('support', 'platform', 'administration', 'Support', {yes}, 'none', {no}, {trace}), ('owner', 'compartment', 'administration', 'Owner', {yes}, 'all', {no}, {trace})",
+                "insert into reg.role_operations (role, operation) values ('reader', 'items.read'), ('desk', 'items.read'), ('support', 'operators.read'), ('support', 'items.read')",
+                $"insert into reg.users (subject, email, display_name, status, created_at, created_by, modified_at, modified_by) values ('{Fixtures.Jane}', 'jane@acme.test', 'Jane', 'active', {trace})",
+                $"insert into reg.operator_roles (subject, role, granted_at, granted_by) values ('{Fixtures.Jane}', 'support', {now}, 'job:tests')",
+                "insert into reg.pending_acts (act_id, kind, role, definition, proposed_at, proposed_by, expires_at) "
+                + $"values ('{act}', 'role_definition', 'clerk', '{{\"Scope\":\"compartment\",\"Category\":\"business\",\"DisplayName\":\"Clerk\",\"Operations\":[\"items.read\"],\"AssignsCompartment\":\"none\",\"AssignsPlatform\":false,\"AssignableRoles\":[]}}', {now}, '{Fixtures.John}', {later})",
+            })
+                await ExecuteAsync(server!, sql, ct);
+
+            var report = await DatabaseLifecycle.InstallAsync([Declaration], Fixtures.Frame, Open, AppRole, Actor.Job("tests"), ct);
+            Assert.Equal(["registry: 0003_reg.sql"], report.Applied);
+
+            // Nothing anybody held is lost: it is the base's.
+            using var host = new TestHost(stores: services => AddStores(services, server!));
+            var application = Assert.Single(await host.Applications.ListAsync(ct));
+            Assert.Equal((BaseApplication.Code, "0.0.0"), (application.Code, application.Version));
+            Assert.All(await host.Catalog.ListAsync(ct), entry => Assert.Equal(BaseApplication.Code, entry.Application));
+            Assert.True((await host.Catalog.ListAsync(ct)).Single(entry => entry.Operation == "items.read").HardenedSecondFactor);
+            var roles = (await host.Roles.ListAsync(cancellationToken: ct)).ToDictionary(role => role.Name);
+            Assert.Equal((true, BaseApplication.Code), (roles["reader"].Declared, roles["reader"].Application));
+            Assert.Equal((false, null), (roles["desk"].Declared, roles["desk"].Application));
+            Assert.Equal((true, null), (roles["owner"].Declared, roles["owner"].Application));
+            Assert.Equal([Fixtures.On("items.read")], roles["desk"].Permissions);
+
+            // An act proposed under the earlier version names its operations without an application: they are the base's.
+            Assert.True((await host.Services.GetRequiredService<IValidations>().ValidateAsync(act, Actor.Parse("system:console"), ValidationChannel.Console, ct)).IsSuccess);
+            Assert.Equal([Fixtures.On("items.read")], (await host.Roles.GetAsync("clerk", ct)).Value.Permissions);
+
+            // The base declares itself, then the application its own: what the base no longer declares leaves it.
+            var change = (await host.InstallAsync(BaseApplication.Manifest("8.0.0", [RegistryModule.Declaration]), ct)).Value;
+            Assert.Equal(["items.read"], change.RemovedOperations);
+            Assert.Equal(["reader"], change.ReleasedRoles);
+            Assert.Equal(1, change.People);
+            Assert.DoesNotContain("stellaegis:items.read", host.Sink.Last(RightsSinkCallKind.ReplaceAdminGrants)!.Values);
+            Assert.Contains("stellaegis:operators.read", host.Sink.Last(RightsSinkCallKind.ReplaceAdminGrants)!.Values);
+            Assert.True((await host.InstallAsync(ApplicationManifest.Of("shop", "Shop", "1.0.0", [Fixtures.Inventory]) with { Roles = [Fixtures.Reader with { Operations = [Fixtures.ItemsRead] }] }, ct)).IsSuccess);
+            Assert.Equal("shop:items.read", Assert.Single((await host.Roles.GetAsync("shop_reader", ct)).Value.Permissions).ToString());
+            Assert.Empty((await host.Roles.GetAsync("reader", ct)).Value.Permissions);
         }
         finally
         {
@@ -127,8 +203,15 @@ public sealed class PostgreSqlUpgradeTests : UpgradeTests
     protected override ModuleDatabase Declaration => PostgreSqlDatabase.Value;
 
     /// <inheritdoc/>
-    protected override ModuleDatabase Version6 { get; } = ModuleDatabase.PostgreSql<RegistryModule>(PostgreSqlDatabase.Schema)
-        .WithScripts(PostgreSqlDatabase.Value.Scripts.Take(1));
+    protected override ModuleDatabase Earlier(int scripts) => ModuleDatabase.PostgreSql<RegistryModule>(PostgreSqlDatabase.Schema)
+        .WithScripts(PostgreSqlDatabase.Value.Scripts.Take(scripts));
+
+    /// <inheritdoc/>
+    protected override void AddStores(IServiceCollection services, string server)
+        => services.AddStellaegisRegistryPostgreSQL(options => options.ConnectionString = ApplicationConnectionString(server));
+
+    /// <inheritdoc/>
+    protected override (string True, string False) Booleans => ("true", "false");
 
     /// <inheritdoc/>
     protected override (string Now, string Later) Times => ("now()", "now() + interval '7 days'");
@@ -161,16 +244,18 @@ public sealed class PostgreSqlUpgradeTests : UpgradeTests
     /// <inheritdoc/>
     protected override async Task<DbConnection> OpenApplicationAsync(string server, CancellationToken cancellationToken)
     {
-        var connection = new NpgsqlConnection(new NpgsqlConnectionStringBuilder(server)
-        {
-            Database = Database,
-            Username = AppRole,
-            Password = AppRole,
-            Pooling = false,
-        }.ConnectionString);
+        var connection = new NpgsqlConnection(ApplicationConnectionString(server));
         await connection.OpenAsync(cancellationToken);
         return connection;
     }
+
+    private static string ApplicationConnectionString(string server) => new NpgsqlConnectionStringBuilder(server)
+    {
+        Database = Database,
+        Username = AppRole,
+        Password = AppRole,
+        Pooling = false,
+    }.ConnectionString;
 }
 
 /// <summary>The upgrade on SQL Server (<see cref="UpgradeTests"/>).</summary>
@@ -183,8 +268,15 @@ public sealed class SqlServerUpgradeTests : UpgradeTests
     protected override ModuleDatabase Declaration => SqlServerDatabase.Value;
 
     /// <inheritdoc/>
-    protected override ModuleDatabase Version6 { get; } = ModuleDatabase.SqlServer<RegistryModule>(SqlServerDatabase.Schema)
-        .WithScripts(SqlServerDatabase.Value.Scripts.Take(1));
+    protected override ModuleDatabase Earlier(int scripts) => ModuleDatabase.SqlServer<RegistryModule>(SqlServerDatabase.Schema)
+        .WithScripts(SqlServerDatabase.Value.Scripts.Take(scripts));
+
+    /// <inheritdoc/>
+    protected override void AddStores(IServiceCollection services, string server)
+        => services.AddStellaegisRegistrySqlServer(options => options.ConnectionString = ConnectionString(server));
+
+    /// <inheritdoc/>
+    protected override (string True, string False) Booleans => ("1", "0");
 
     /// <inheritdoc/>
     protected override (string Now, string Later) Times => ("sysdatetimeoffset()", "dateadd(day, 7, sysdatetimeoffset())");
@@ -209,10 +301,13 @@ public sealed class SqlServerUpgradeTests : UpgradeTests
     /// <inheritdoc/>
     protected override async Task<DbConnection> OpenAsync(string server, CancellationToken cancellationToken)
     {
-        var connection = new SqlConnection(new SqlConnectionStringBuilder(server) { InitialCatalog = Database, Pooling = false }.ConnectionString);
+        var connection = new SqlConnection(ConnectionString(server));
         await connection.OpenAsync(cancellationToken);
         return connection;
     }
+
+    private static string ConnectionString(string server)
+        => new SqlConnectionStringBuilder(server) { InitialCatalog = Database, Pooling = false }.ConnectionString;
 
     private static SqlConnection Master(string server)
         => new(new SqlConnectionStringBuilder(server) { InitialCatalog = "master", Pooling = false }.ConnectionString);

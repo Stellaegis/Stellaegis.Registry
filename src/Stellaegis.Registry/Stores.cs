@@ -63,7 +63,7 @@ public interface IUserStore
 /// <summary>The catalogue of operations.</summary>
 public interface ICatalogStore
 {
-    /// <summary>Every entry, by module then operation.</summary>
+    /// <summary>Every entry, by application, module then operation.</summary>
     Task<IReadOnlyList<CatalogEntry>> ListAsync(CancellationToken cancellationToken = default);
 
     /// <summary>Inserts each entry, or replaces its module, kind and declared second factor; never its hardening; removes nothing.</summary>
@@ -73,10 +73,10 @@ public interface ICatalogStore
     /// Removes the operations from every role that holds them, then from the catalogue, in one transaction, and returns
     /// the roles that lost one: their holders are projected again.
     /// </summary>
-    Task<IReadOnlyList<string>> RetireAsync(IReadOnlyCollection<string> operations, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<string>> RetireAsync(IReadOnlyCollection<Permission> permissions, CancellationToken cancellationToken = default);
 
     /// <summary>Makes the operations require a second factor, beyond their declaration.</summary>
-    Task HardenAsync(IReadOnlyCollection<string> operations, CancellationToken cancellationToken = default);
+    Task HardenAsync(IReadOnlyCollection<Permission> permissions, CancellationToken cancellationToken = default);
 }
 
 /// <summary>The roles and their operations.</summary>

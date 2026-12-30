@@ -11,8 +11,8 @@ namespace Stellaegis.Registry.SqlServer;
 public static class ServiceCollectionExtensions
 {
     /// <summary>
-    /// Registers the SQL Server stores of the six ports, their options bound from <paramref name="sectionName"/>,
-    /// along with the services of the module
+    /// Registers the SQL Server stores of the ports, their options bound from <paramref name="sectionName"/>,
+    /// along with the services of the module, whose options are bound from <see cref="RegistryOptions.SectionName"/>
     /// (<see cref="Registry.ServiceCollectionExtensions.AddStellaegisRegistry(IServiceCollection)"/>). The stores
     /// declare their database, <see cref="RegistryDatabase.Value"/>, which a host verifies at startup under the
     /// application's role with <c>AddStellaegisDatabaseVerification()</c>, and which an installer installs under an
@@ -27,11 +27,12 @@ public static class ServiceCollectionExtensions
         Guard.NotWhiteSpace(sectionName);
 
         services.AddStellaegisOptions<RegistryDatabaseOptions>(configuration, sectionName);
+        services.AddStellaegisOptions<RegistryOptions>(configuration, RegistryOptions.SectionName);
         return services.AddSqlServerStores();
     }
 
     /// <summary>
-    /// Registers the SQL Server stores of the six ports and the services of the module, their options configured in
+    /// Registers the SQL Server stores of the ports and the services of the module, their options configured in
     /// code; otherwise as <see cref="AddStellaegisRegistrySqlServer(IServiceCollection, IConfiguration, string)"/>.
     /// </summary>
     public static IServiceCollection AddStellaegisRegistrySqlServer(this IServiceCollection services, Action<RegistryDatabaseOptions> configure)
@@ -47,6 +48,7 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<SqlServerRegistryStore>();
         services.TryAddSingleton<ICompartmentStore>(provider => provider.GetRequiredService<SqlServerRegistryStore>());
         services.TryAddSingleton<IUserStore>(provider => provider.GetRequiredService<SqlServerRegistryStore>());
+        services.TryAddSingleton<IApplicationStore>(provider => provider.GetRequiredService<SqlServerRegistryStore>());
         services.TryAddSingleton<ICatalogStore>(provider => provider.GetRequiredService<SqlServerRegistryStore>());
         services.TryAddSingleton<IRoleStore>(provider => provider.GetRequiredService<SqlServerRegistryStore>());
         services.TryAddSingleton<IMembershipStore>(provider => provider.GetRequiredService<SqlServerRegistryStore>());

@@ -11,8 +11,8 @@ namespace Stellaegis.Registry.PostgreSQL;
 public static class ServiceCollectionExtensions
 {
     /// <summary>
-    /// Registers the PostgreSQL stores of the six ports, their options bound from <paramref name="sectionName"/>,
-    /// along with the services of the module
+    /// Registers the PostgreSQL stores of the ports, their options bound from <paramref name="sectionName"/>,
+    /// along with the services of the module, whose options are bound from <see cref="RegistryOptions.SectionName"/>
     /// (<see cref="Registry.ServiceCollectionExtensions.AddStellaegisRegistry(IServiceCollection)"/>). The stores
     /// declare their database, <see cref="RegistryDatabase.Value"/>, which a host verifies at startup under the
     /// application's role with <c>AddStellaegisDatabaseVerification()</c>, and which an installer installs under an
@@ -27,11 +27,12 @@ public static class ServiceCollectionExtensions
         Guard.NotWhiteSpace(sectionName);
 
         services.AddStellaegisOptions<RegistryDatabaseOptions>(configuration, sectionName);
+        services.AddStellaegisOptions<RegistryOptions>(configuration, RegistryOptions.SectionName);
         return services.AddPostgreSqlStores();
     }
 
     /// <summary>
-    /// Registers the PostgreSQL stores of the six ports and the services of the module, their options configured in
+    /// Registers the PostgreSQL stores of the ports and the services of the module, their options configured in
     /// code; otherwise as <see cref="AddStellaegisRegistryPostgreSQL(IServiceCollection, IConfiguration, string)"/>.
     /// </summary>
     public static IServiceCollection AddStellaegisRegistryPostgreSQL(this IServiceCollection services, Action<RegistryDatabaseOptions> configure)
@@ -47,6 +48,7 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<PostgreSqlRegistryStore>();
         services.TryAddSingleton<ICompartmentStore>(provider => provider.GetRequiredService<PostgreSqlRegistryStore>());
         services.TryAddSingleton<IUserStore>(provider => provider.GetRequiredService<PostgreSqlRegistryStore>());
+        services.TryAddSingleton<IApplicationStore>(provider => provider.GetRequiredService<PostgreSqlRegistryStore>());
         services.TryAddSingleton<ICatalogStore>(provider => provider.GetRequiredService<PostgreSqlRegistryStore>());
         services.TryAddSingleton<IRoleStore>(provider => provider.GetRequiredService<PostgreSqlRegistryStore>());
         services.TryAddSingleton<IMembershipStore>(provider => provider.GetRequiredService<PostgreSqlRegistryStore>());

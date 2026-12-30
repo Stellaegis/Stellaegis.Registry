@@ -35,7 +35,7 @@ public sealed class OwnershipTests
     public async Task The_installation_seats_the_owner_with_the_compartment_its_first_member_with_every_administration_right()
     {
         using var host = await new TestHost().InstalledAsync(Ct);
-        Assert.True((await host.Roles.DeclareAsync([new RoleDeclaration(RegistryRoles.Owner, RoleScope.Compartment, RoleCategory.Business, "Propriétaire", [ItemsRead])], By, Ct)).IsSuccess);
+        Assert.True((await host.InstallAsync(Installed with { Owner = [ItemsRead] }, Ct)).IsSuccess);
 
         var created = await host.Compartments.CreateAsync(Globex, "Globex", Jane, By, Ct);
 
@@ -43,8 +43,8 @@ public sealed class OwnershipTests
         Assert.Equal([RegistryRoles.Owner], await RolesOfAsync(host, Jane, Globex));
         var owner = (await host.Roles.GetAsync(RegistryRoles.Owner, Ct)).Value;
         Assert.Equal((RoleCategory.Administration, CompartmentRoleSelector.All, true), (owner.Category, owner.Assignable.Compartment, owner.Declared));
-        Assert.Equal(["items.read"], owner.Operations);   // the declaration gives its operations, never its nature
-        Assert.Equal(["items.read"], host.Sink.Last(RightsSinkCallKind.ReplaceUserGrants)!.Values);
+        Assert.Equal(["items.read"], owner.Operations());   // the declaration gives its operations, never its nature
+        Assert.Equal(Base("items.read"), host.Sink.Last(RightsSinkCallKind.ReplaceUserGrants)!.Values);
         Assert.Contains(host.Events.Events, e => e is OwnershipChangedEvent { Owner: var o, Previous: null } && o == Jane);
 
         // Seated once; nobody seats themselves; an owner who cannot be seated leaves no compartment behind.
@@ -84,7 +84,7 @@ public sealed class OwnershipTests
         Assert.Equal(RegistryErrors.RoleReservedCode, (await host.Memberships.UnassignRoleAsync(Jane, Globex, RegistryRoles.Owner, AsJane, Ct)).Error!.Code);
         Assert.Equal(RegistryErrors.OwnRolesCode, (await host.Memberships.RemoveAsync(Jane, Globex, AsJane, Ct)).Error!.Code);
         Assert.Equal(RegistryErrors.RoleHeldByAuthorCode, (await host.Roles.UpdateAsync(RegistryRoles.Owner,
-            new RoleDefinition(RoleCategory.Administration, "Owner", [ItemsPurge.Identity]), AsJane, Ct)).Error!.Code);
+            new RoleDefinition(RoleCategory.Administration, "Owner", [On(ItemsPurge)]), AsJane, Ct)).Error!.Code);
 
         // And as the owner, she assigns every role of her compartment to others, administration included.
         Assert.True((await host.Memberships.AssignRoleAsync(John, Globex, "access_manager", AsJane, Ct)).IsSuccess);

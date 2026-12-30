@@ -20,13 +20,13 @@ public interface IRightsSink
     /// Replaces the rights of a person in a compartment, each operation with whether it requires a second factor —
     /// sensitive in itself, as the catalogue says; empty removes them all.
     /// </summary>
-    Task ReplaceUserGrantsAsync(string subject, Compartment compartment, IReadOnlyCollection<OperationGrant> grants, CancellationToken cancellationToken = default);
+    Task ReplaceUserGrantsAsync(string subject, Compartment compartment, IReadOnlyCollection<PermissionGrant> grants, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Replaces the rights of a person in the shared space — what makes them an operator of the platform —, each
     /// requiring a second factor: every operation of the shared space administers; empty removes them all.
     /// </summary>
-    Task ReplaceAdminGrantsAsync(string subject, IReadOnlyCollection<OperationGrant> grants, CancellationToken cancellationToken = default);
+    Task ReplaceAdminGrantsAsync(string subject, IReadOnlyCollection<PermissionGrant> grants, CancellationToken cancellationToken = default);
 
     /// <summary>Removes every membership and every right granted in the compartment, once it is terminated or suspended.</summary>
     Task RemoveCompartmentAsync(Compartment compartment, CancellationToken cancellationToken = default);
@@ -44,10 +44,10 @@ public sealed class NullRightsSink(ILogger<NullRightsSink> logger) : IRightsSink
     public Task ReplaceMembershipsAsync(string subject, IReadOnlyCollection<Compartment> compartments, CancellationToken cancellationToken = default) => Drop();
 
     /// <inheritdoc/>
-    public Task ReplaceUserGrantsAsync(string subject, Compartment compartment, IReadOnlyCollection<OperationGrant> grants, CancellationToken cancellationToken = default) => Drop();
+    public Task ReplaceUserGrantsAsync(string subject, Compartment compartment, IReadOnlyCollection<PermissionGrant> grants, CancellationToken cancellationToken = default) => Drop();
 
     /// <inheritdoc/>
-    public Task ReplaceAdminGrantsAsync(string subject, IReadOnlyCollection<OperationGrant> grants, CancellationToken cancellationToken = default) => Drop();
+    public Task ReplaceAdminGrantsAsync(string subject, IReadOnlyCollection<PermissionGrant> grants, CancellationToken cancellationToken = default) => Drop();
 
     /// <inheritdoc/>
     public Task RemoveCompartmentAsync(Compartment compartment, CancellationToken cancellationToken = default) => Drop();
@@ -93,11 +93,11 @@ public sealed class RecordingRightsSink : IRightsSink
         => Record(new RightsSinkCall(RightsSinkCallKind.ReplaceMemberships, subject, null, [.. compartments.Select(c => c.Value)]));
 
     /// <inheritdoc/>
-    public Task ReplaceUserGrantsAsync(string subject, Compartment compartment, IReadOnlyCollection<OperationGrant> grants, CancellationToken cancellationToken = default)
+    public Task ReplaceUserGrantsAsync(string subject, Compartment compartment, IReadOnlyCollection<PermissionGrant> grants, CancellationToken cancellationToken = default)
         => Record(RightsSinkCall.Of(RightsSinkCallKind.ReplaceUserGrants, subject, compartment, grants));
 
     /// <inheritdoc/>
-    public Task ReplaceAdminGrantsAsync(string subject, IReadOnlyCollection<OperationGrant> grants, CancellationToken cancellationToken = default)
+    public Task ReplaceAdminGrantsAsync(string subject, IReadOnlyCollection<PermissionGrant> grants, CancellationToken cancellationToken = default)
         => Record(RightsSinkCall.Of(RightsSinkCallKind.ReplaceAdminGrants, subject, null, grants));
 
     /// <inheritdoc/>
@@ -120,12 +120,12 @@ public sealed class RecordingRightsSink : IRightsSink
 /// <param name="Kind">Which method.</param>
 /// <param name="Subject">The subject, when the method names one.</param>
 /// <param name="Compartment">The compartment, when the method names one.</param>
-/// <param name="Values">The compartments or the operations handed, as strings, in the order given.</param>
-/// <param name="SecondFactor">Of the operations handed, those requiring a second factor, in the order given.</param>
+/// <param name="Values">The compartments or the permissions handed, as strings — <c>invoicing:documents.read</c> —, in the order given.</param>
+/// <param name="SecondFactor">Of the permissions handed, those requiring a second factor, in the order given.</param>
 public sealed record RightsSinkCall(RightsSinkCallKind Kind, string? Subject, Compartment? Compartment, IReadOnlyList<string> Values, IReadOnlyList<string>? SecondFactor = null)
 {
-    internal static RightsSinkCall Of(RightsSinkCallKind kind, string subject, Compartment? compartment, IReadOnlyCollection<OperationGrant> grants)
-        => new(kind, subject, compartment, [.. grants.Select(grant => grant.Operation)], [.. grants.Where(grant => grant.RequiresSecondFactor).Select(grant => grant.Operation)]);
+    internal static RightsSinkCall Of(RightsSinkCallKind kind, string subject, Compartment? compartment, IReadOnlyCollection<PermissionGrant> grants)
+        => new(kind, subject, compartment, [.. grants.Select(grant => grant.Permission.ToString())], [.. grants.Where(grant => grant.RequiresSecondFactor).Select(grant => grant.Permission.ToString())]);
 
     /// <summary>Two calls are equal when their kind, subject, compartment and values, in order, are.</summary>
     public bool Equals(RightsSinkCall? other)
@@ -172,7 +172,7 @@ internal sealed class RightsProjector(
     IOperatorStore operators,
     IRightsSink sink,
     IEventPublisher publisher,
-    TimeProvider time)
+    TimeProvider time) : IRightsProjection
 {
     /// <summary>The compartments the person is admitted in: those they are a member of and that are active, none when deactivated.</summary>
     public async Task ProjectMembershipsAsync(string subject, CancellationToken ct)
@@ -193,28 +193,28 @@ internal sealed class RightsProjector(
     /// <summary>The rights of the person in the compartment, and the event that says they changed.</summary>
     public async Task ProjectUserGrantsAsync(string subject, Compartment compartment, CancellationToken ct)
     {
-        var operations = new SortedSet<string>(StringComparer.Ordinal);
+        var permissions = new HashSet<Permission>();
         var record = await compartments.GetAsync(compartment, ct).ConfigureAwait(false);
         if (record is { Status: CompartmentStatus.Active } && await IsActiveAsync(subject, ct).ConfigureAwait(false))
         {
             var membership = (await memberships.ListByUserAsync(subject, ct).ConfigureAwait(false)).FirstOrDefault(m => m.Compartment == compartment);
             if (membership is not null)
-                await UnionAsync(operations, membership.Roles, ct).ConfigureAwait(false);
+                await UnionAsync(permissions, membership.Roles, ct).ConfigureAwait(false);
         }
         // The requirement of a second factor is the operation's, as the catalogue says, whichever role grants it.
-        var sensitive = (await catalog.ListAsync(ct).ConfigureAwait(false)).Where(entry => entry.RequiresSecondFactor).Select(entry => entry.Operation).ToHashSet(StringComparer.Ordinal);
-        await sink.ReplaceUserGrantsAsync(subject, compartment, operations.Select(operation => new OperationGrant(operation, sensitive.Contains(operation))).ToList(), ct).ConfigureAwait(false);
+        var sensitive = (await catalog.ListAsync(ct).ConfigureAwait(false)).Where(entry => entry.RequiresSecondFactor).Select(entry => entry.Permission).ToHashSet();
+        await sink.ReplaceUserGrantsAsync(subject, compartment, Grants(permissions, sensitive.Contains), ct).ConfigureAwait(false);
         await publisher.PublishAsync(new RightsChangedEvent { OccurredAt = time.GetUtcNow(), Subject = subject, Compartment = compartment }, ct).ConfigureAwait(false);
     }
 
     /// <summary>The rights of the person on the platform, and the event that says they changed.</summary>
     public async Task ProjectAdminGrantsAsync(string subject, CancellationToken ct)
     {
-        var operations = new SortedSet<string>(StringComparer.Ordinal);
+        var permissions = new HashSet<Permission>();
         if (await IsActiveAsync(subject, ct).ConfigureAwait(false))
-            await UnionAsync(operations, await operators.ListRolesAsync(subject, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
+            await UnionAsync(permissions, await operators.ListRolesAsync(subject, ct).ConfigureAwait(false), ct).ConfigureAwait(false);
         // Every operation of the shared space requires a second factor: there, every operation administers.
-        await sink.ReplaceAdminGrantsAsync(subject, operations.Select(operation => new OperationGrant(operation, true)).ToList(), ct).ConfigureAwait(false);
+        await sink.ReplaceAdminGrantsAsync(subject, Grants(permissions, _ => true), ct).ConfigureAwait(false);
         await publisher.PublishAsync(new RightsChangedEvent { OccurredAt = time.GetUtcNow(), Subject = subject, Compartment = null }, ct).ConfigureAwait(false);
     }
 
@@ -240,6 +240,49 @@ internal sealed class RightsProjector(
             foreach (var subject in await operators.ListByRoleAsync(role.Name, ct).ConfigureAwait(false))
                 await ProjectAdminGrantsAsync(subject, ct).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>Every holder of any of the roles, once each: a person who holds several is computed once per space.</summary>
+    public async Task ProjectHoldersAsync(IReadOnlyCollection<string> names, CancellationToken ct)
+    {
+        var (members, administrators) = await HoldersAsync(names, ct).ConfigureAwait(false);
+        foreach (var (subject, compartment) in members)
+            await ProjectUserGrantsAsync(subject, compartment, ct).ConfigureAwait(false);
+        foreach (var subject in administrators)
+            await ProjectAdminGrantsAsync(subject, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>How many people hold any of the roles, anywhere.</summary>
+    public async Task<int> CountHoldersAsync(IReadOnlyCollection<string> names, CancellationToken ct)
+    {
+        var (members, administrators) = await HoldersAsync(names, ct).ConfigureAwait(false);
+        return members.Select(member => member.Subject).Union(administrators, StringComparer.Ordinal).Count();
+    }
+
+    /// <inheritdoc/>
+    public async Task<int> ProjectAllAsync(CancellationToken cancellationToken = default)
+    {
+        var all = await users.ListAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var user in all)
+        {
+            if (user.Status == UserStatus.Active)
+                await ProjectSubjectAsync(user.Subject, cancellationToken).ConfigureAwait(false);
+            else
+                await RemoveSubjectAsync(user.Subject, cancellationToken).ConfigureAwait(false);
+        }
+        return all.Count;
+    }
+
+    private async Task<(HashSet<(string Subject, Compartment Compartment)> Members, HashSet<string> Administrators)> HoldersAsync(IReadOnlyCollection<string> names, CancellationToken ct)
+    {
+        var members = new HashSet<(string, Compartment)>();
+        var administrators = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var name in names)
+        {
+            members.UnionWith((await memberships.ListByRoleAsync(name, ct).ConfigureAwait(false)).Select(membership => (membership.Subject, membership.Compartment)));
+            administrators.UnionWith(await operators.ListByRoleAsync(name, ct).ConfigureAwait(false));
+        }
+        return (members, administrators);
     }
 
     /// <summary>Every member of the compartment, once it resumes.</summary>
@@ -270,13 +313,16 @@ internal sealed class RightsProjector(
     private async Task<bool> IsActiveAsync(string subject, CancellationToken ct)
         => await users.GetAsync(subject, ct).ConfigureAwait(false) is { Status: UserStatus.Active };
 
-    private async Task UnionAsync(SortedSet<string> operations, IEnumerable<string> roleNames, CancellationToken ct)
+    private static List<PermissionGrant> Grants(HashSet<Permission> permissions, Func<Permission, bool> requiresSecondFactor)
+        => [.. permissions.OrderBy(permission => permission.ToString(), StringComparer.Ordinal).Select(permission => new PermissionGrant(permission, requiresSecondFactor(permission)))];
+
+    private async Task UnionAsync(HashSet<Permission> permissions, IEnumerable<string> roleNames, CancellationToken ct)
     {
         foreach (var name in roleNames)
         {
             var role = await roles.GetAsync(name, ct).ConfigureAwait(false);
             if (role is not null)
-                operations.UnionWith(role.Operations);
+                permissions.UnionWith(role.Permissions);
         }
     }
 }

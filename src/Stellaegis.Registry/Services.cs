@@ -3,28 +3,21 @@ using Stellaegis.Primitives;
 namespace Stellaegis.Registry;
 
 /// <summary>
-/// The catalogue of what can be granted: the operations the modules declare. The installation records it from
-/// <c>GetStellaegisModules()</c>; nothing is seeded by hand.
+/// The catalogue of what can be granted: the operations each application declares, by the modules it mounts. The
+/// installation records it with the manifest of the application (<see cref="IApplications.InstallAsync"/>); nothing is
+/// seeded by hand.
 /// </summary>
 public interface ICatalog
 {
-    /// <summary>
-    /// Records the operations of the modules: adds the new ones, updates the kind and the module of the known ones, and
-    /// retires those a module given no longer declares — from the catalogue and from every role that held them, whose
-    /// holders are projected again. An operation renamed by its module is thus never left behind, granting nothing and
-    /// shown everywhere. Only the modules given are read: another host's modules, recorded in the same catalogue by
-    /// their own installation, are left as they are.
-    /// </summary>
-    Task<IReadOnlyList<CatalogEntry>> RecordAsync(IEnumerable<ModuleDeclaration> modules, CancellationToken cancellationToken = default);
-
-    /// <summary>Every entry, by module then operation.</summary>
+    /// <summary>Every entry, by application, module then operation.</summary>
     Task<IReadOnlyList<CatalogEntry>> ListAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Makes operations require a second factor beyond their declaration — an act of the installation, which writes the
-    /// catalogue; never the reverse: what a module declares sensitive stays so. The flag survives a new recording.
+    /// catalogue; never the reverse: what a module declares sensitive stays so. The flag survives a new installation of
+    /// the manifest. Whoever holds one of them has their rights recomputed.
     /// </summary>
-    Task<Result> RequireSecondFactorAsync(IReadOnlyCollection<string> operations, Actor actor, CancellationToken cancellationToken = default);
+    Task<Result> RequireSecondFactorAsync(IReadOnlyCollection<Permission> permissions, Actor actor, CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -35,14 +28,6 @@ public interface ICatalog
 /// </summary>
 public interface IRoles
 {
-    /// <summary>
-    /// Records the roles the application declares: creates each when missing, resets its definition when present and
-    /// declared. A role of the same name created by hand is refused (<see cref="RegistryErrors.RoleNotDeclared"/>).
-    /// The declarations may name one another in their assignable lists, in any order. Every holder of a changed role
-    /// has their rights recomputed.
-    /// </summary>
-    Task<Result> DeclareAsync(IEnumerable<RoleDeclaration> declarations, Actor actor, CancellationToken cancellationToken = default);
-
     /// <summary>
     /// Creates a role by hand: applied at once by the installation, proposed for a validation otherwise
     /// (<see cref="IValidations"/>) — the definition of a role is the most sensitive act of the model.
@@ -183,47 +168,25 @@ public interface IOperators
 
 internal sealed class Catalog(ICatalogStore store, IRoleStore roles, RightsProjector projector) : ICatalog
 {
-    public async Task<IReadOnlyList<CatalogEntry>> RecordAsync(IEnumerable<ModuleDeclaration> modules, CancellationToken cancellationToken = default)
-    {
-        Guard.NotNull(modules);
-        var entries = modules
-            .SelectMany(module => module.Operations.Select(operation => new CatalogEntry(module.Name, operation.Identity, operation.Kind, operation.RequiresSecondFactor)))
-            .GroupBy(entry => entry.Operation, StringComparer.Ordinal)
-            .Select(group => group.First())
-            .ToList();
-        await store.SaveAsync(entries, cancellationToken).ConfigureAwait(false);
-
-        // What the modules installed here declared once and no longer do.
-        var installed = modules.Select(module => module.Name).ToHashSet(StringComparer.Ordinal);
-        var declared = entries.Select(entry => entry.Operation).ToHashSet(StringComparer.Ordinal);
-        var retired = (await store.ListAsync(cancellationToken).ConfigureAwait(false))
-            .Where(entry => installed.Contains(entry.Module) && !declared.Contains(entry.Operation))
-            .Select(entry => entry.Operation)
-            .ToList();
-        if (retired.Count > 0)
-        {
-            foreach (var name in await store.RetireAsync(retired, cancellationToken).ConfigureAwait(false))
-            {
-                if (await roles.GetAsync(name, cancellationToken).ConfigureAwait(false) is { } role)
-                    await projector.ProjectRoleHoldersAsync(role, cancellationToken).ConfigureAwait(false);
-            }
-        }
-        return entries;
-    }
-
     public Task<IReadOnlyList<CatalogEntry>> ListAsync(CancellationToken cancellationToken = default) => store.ListAsync(cancellationToken);
 
-    public async Task<Result> RequireSecondFactorAsync(IReadOnlyCollection<string> operations, Actor actor, CancellationToken cancellationToken = default)
+    public async Task<Result> RequireSecondFactorAsync(IReadOnlyCollection<Permission> permissions, Actor actor, CancellationToken cancellationToken = default)
     {
-        Guard.NotNull(operations);
+        Guard.NotNull(permissions);
         Guard.NotNull(actor);
         // The catalogue is the installation's: it hardens an operation, nobody else, and never weakens one.
         if (!AssignmentRules.IsJob(actor))
             return Result.Failure(RegistryErrors.CatalogInstallationOnly());
-        var known = (await store.ListAsync(cancellationToken).ConfigureAwait(false)).Select(entry => entry.Operation).ToHashSet(StringComparer.Ordinal);
-        if (operations.FirstOrDefault(operation => !known.Contains(operation)) is { } unknown)
-            return Result.Failure(RegistryErrors.UnknownOperation(unknown));
-        await store.HardenAsync(operations.Distinct(StringComparer.Ordinal).ToList(), cancellationToken).ConfigureAwait(false);
+        var known = (await store.ListAsync(cancellationToken).ConfigureAwait(false)).ToDictionary(entry => entry.Permission);
+        if (permissions.FirstOrDefault(permission => !known.ContainsKey(permission)) is { } unknown)
+            return Result.Failure(RegistryErrors.UnknownOperation(unknown.ToString()));
+        var hardened = permissions.Where(permission => !known[permission].HardenedSecondFactor).ToHashSet();
+        if (hardened.Count == 0)
+            return Result.Success();
+        await store.HardenAsync(hardened, cancellationToken).ConfigureAwait(false);
+        // The decision point holds the requirement with the right: a holder keeps the old one until they are projected.
+        await projector.ProjectHoldersAsync((await roles.ListAsync(cancellationToken: cancellationToken).ConfigureAwait(false))
+            .Where(role => role.Permissions.Any(hardened.Contains)).Select(role => role.Name).ToList(), cancellationToken).ConfigureAwait(false);
         return Result.Success();
     }
 }
@@ -238,58 +201,6 @@ internal sealed class Roles(
     IEventPublisher publisher,
     TimeProvider time) : IRoles
 {
-    public async Task<Result> DeclareAsync(IEnumerable<RoleDeclaration> declarations, Actor actor, CancellationToken cancellationToken = default)
-    {
-        Guard.NotNull(declarations);
-        Guard.NotNull(actor);
-        var batch = declarations.ToList();
-        if (batch.GroupBy(declaration => declaration.Name, StringComparer.Ordinal).FirstOrDefault(group => group.Count() > 1) is { } twice)
-            throw new ArgumentException($"Role '{twice.Key}' is declared twice.", nameof(declarations));
-        var declaring = batch.ToDictionary(declaration => declaration.Name, declaration => declaration.Scope, StringComparer.Ordinal);
-
-        // Two passes: a declaration may name in its assignable list a role declared after it, which the store
-        // refuses until that role exists. The first pass writes each role with the names that exist already; the
-        // second, the full lists.
-        var written = new List<(Role Role, Role? Before)>();
-        foreach (var declaration in batch)
-        {
-            if (!RegistryRules.IsRoleName(declaration.Name))
-                return Result.Failure(RegistryErrors.RoleNameInvalid(declaration.Name));
-            if (declaration.Name == RegistryRoles.Owner && declaration.Scope != RoleScope.Compartment)
-                return Result.Failure(RegistryErrors.RoleReserved(declaration.Name));
-            var definition = Normalize(declaration.Name, declaration.Scope, declaration.Definition);
-            var invalid = await ValidateAsync(declaration.Name, declaration.Scope, definition, declaring, cancellationToken).ConfigureAwait(false);
-            if (invalid is not null)
-                return Result.Failure(invalid);
-
-            var existing = await store.GetAsync(declaration.Name, cancellationToken).ConfigureAwait(false);
-            if (existing is { Declared: false })
-                return Result.Failure(RegistryErrors.RoleNotDeclared(declaration.Name));
-            if (existing is not null && existing.Scope == declaration.Scope && Same(existing, definition))
-                continue;
-            if (existing is not null && await HeldByAsync(existing, actor, cancellationToken).ConfigureAwait(false))
-                return Result.Failure(RegistryErrors.RoleHeldByAuthor(declaration.Name));
-
-            var now = time.GetUtcNow();
-            var role = Build(declaration.Name, declaration.Scope, definition, declared: true,
-                existing is null ? Audit.CreatedBy(actor, now) : existing.Audit.ModifiedBy(actor, now));
-            var known = (await store.ListAsync(cancellationToken: cancellationToken).ConfigureAwait(false)).Select(r => r.Name).ToHashSet(StringComparer.Ordinal);
-            known.Add(role.Name);
-            await store.SaveAsync(role with { Assignable = role.Assignable with { Roles = role.Assignable.Roles.Where(known.Contains).ToList() } }, cancellationToken).ConfigureAwait(false);
-            written.Add((role, existing));
-        }
-
-        foreach (var (role, before) in written)
-        {
-            if (role.Assignable.Roles.Count > 0)
-                await store.SaveAsync(role, cancellationToken).ConfigureAwait(false);
-            await publisher.PublishAsync(new RoleChangedEvent { OccurredAt = role.Audit.Modified.At, Role = role.Name, Exists = true, By = actor }, cancellationToken).ConfigureAwait(false);
-            if (before is not null)
-                await projector.ProjectRoleHoldersAsync(role, cancellationToken).ConfigureAwait(false);
-        }
-        return Result.Success();
-    }
-
     public async Task<Result<ActOutcome<Role>>> CreateAsync(string name, RoleScope scope, RoleDefinition definition, Actor actor, CancellationToken cancellationToken = default)
     {
         Guard.NotNull(definition);
@@ -301,7 +212,7 @@ internal sealed class Roles(
         if (await store.GetAsync(name, cancellationToken).ConfigureAwait(false) is not null)
             return Result.Failure<ActOutcome<Role>>(RegistryErrors.RoleExists(name));
         definition = Normalize(name, scope, definition);
-        var invalid = await ValidateAsync(name, scope, definition, null, cancellationToken).ConfigureAwait(false);
+        var invalid = await ValidateAsync(name, scope, definition, cancellationToken).ConfigureAwait(false);
         if (invalid is not null)
             return Result.Failure<ActOutcome<Role>>(invalid);
 
@@ -324,7 +235,7 @@ internal sealed class Roles(
         if (await HeldByAsync(existing, actor, cancellationToken).ConfigureAwait(false))
             return Result.Failure<ActOutcome<Role>>(RegistryErrors.RoleHeldByAuthor(name));
         definition = Normalize(name, existing.Scope, definition);
-        var invalid = await ValidateAsync(name, existing.Scope, definition, null, cancellationToken).ConfigureAwait(false);
+        var invalid = await ValidateAsync(name, existing.Scope, definition, cancellationToken).ConfigureAwait(false);
         if (invalid is not null)
             return Result.Failure<ActOutcome<Role>>(invalid);
 
@@ -343,7 +254,7 @@ internal sealed class Roles(
         var existing = await store.GetAsync(name, cancellationToken).ConfigureAwait(false);
         if (existing is not null && existing.Scope != scope)
             return Result.Failure(RegistryErrors.RoleExists(name));
-        var invalid = await ValidateAsync(name, scope, definition, null, cancellationToken).ConfigureAwait(false);
+        var invalid = await ValidateAsync(name, scope, definition, cancellationToken).ConfigureAwait(false);
         if (invalid is not null)
             return Result.Failure(invalid);
         if (existing is null)
@@ -360,7 +271,7 @@ internal sealed class Roles(
     private async Task<Role> SaveAsync(Role existing, RoleDefinition definition, Actor actor, CancellationToken cancellationToken)
     {
         var now = time.GetUtcNow();
-        var role = Build(existing.Name, existing.Scope, definition, existing.Declared, existing.Audit.ModifiedBy(actor, now));
+        var role = Build(existing.Name, existing.Scope, definition, existing.Declared, existing.Audit.ModifiedBy(actor, now), existing.Application);
         await store.SaveAsync(role, cancellationToken).ConfigureAwait(false);
         await publisher.PublishAsync(new RoleChangedEvent { OccurredAt = now, Role = role.Name, Exists = true, By = actor }, cancellationToken).ConfigureAwait(false);
         await projector.ProjectRoleHoldersAsync(role, cancellationToken).ConfigureAwait(false);
@@ -369,7 +280,7 @@ internal sealed class Roles(
 
     private async Task<Result<ActOutcome<Role>>> ProposeAsync(string name, RoleScope scope, RoleDefinition definition, Actor actor, CancellationToken cancellationToken)
     {
-        var proposed = await proposals.ProposeAsync(PendingActKind.RoleDefinition, null, name, null, scope, definition, actor, cancellationToken).ConfigureAwait(false);
+        var proposed = await proposals.ProposeAsync(new ProposedAct(PendingActKind.RoleDefinition) { Role = name, Scope = scope, Definition = definition }, actor, cancellationToken).ConfigureAwait(false);
         return proposed.IsSuccess
             ? Result.Success(new ActOutcome<Role>(null, proposed.Value))
             : Result.Failure<ActOutcome<Role>>(proposed.Error!);
@@ -405,46 +316,47 @@ internal sealed class Roles(
 
     public Task<IReadOnlyList<Role>> ListAsync(RoleScope? scope = null, CancellationToken cancellationToken = default) => store.ListAsync(scope, cancellationToken);
 
-    private async Task<string?> UnknownAsync(IReadOnlyCollection<string> operations, CancellationToken cancellationToken)
+    private async Task<Permission?> UnknownAsync(IReadOnlyCollection<Permission> permissions, CancellationToken cancellationToken)
     {
-        if (operations.Count == 0)
+        if (permissions.Count == 0)
             return null;
-        var known = (await catalog.ListAsync(cancellationToken).ConfigureAwait(false)).Select(entry => entry.Operation).ToHashSet(StringComparer.Ordinal);
-        return operations.FirstOrDefault(operation => !known.Contains(operation));
+        var known = (await catalog.ListAsync(cancellationToken).ConfigureAwait(false)).Select(entry => entry.Permission).ToHashSet();
+        return permissions.FirstOrDefault(permission => !known.Contains(permission));
     }
 
-    // The role of the owner keeps what it always is, whatever a declaration or a change gives it, but its display name
-    // and operations.
-    private static RoleDefinition Normalize(string name, RoleScope scope, RoleDefinition definition) => name == RegistryRoles.Owner
+    // The role of the owner keeps what it always is, whatever a change gives it, but its display name and operations.
+    internal static RoleDefinition Normalize(string name, RoleScope scope, RoleDefinition definition) => name == RegistryRoles.Owner
         ? Normalize(RoleScope.Compartment, RegistryRoles.OwnerDefinition(definition))
         : Normalize(scope, definition);
 
     private static RoleDefinition Normalize(RoleScope scope, RoleDefinition definition) => definition with
     {
         DisplayName = Guard.NotWhiteSpace(definition.DisplayName),
-        Operations = Guard.NotNull(definition.Operations).Distinct(StringComparer.Ordinal).ToList(),
+        Permissions = Guard.NotNull(definition.Permissions).Distinct().ToList(),
         Assignable = definition.Assignable is { } assignable
             ? assignable with { Roles = Guard.NotNull(assignable.Roles).Distinct(StringComparer.Ordinal).ToList() }
             : AssignableRoles.None,
     };
 
-    private static Role Build(string name, RoleScope scope, RoleDefinition definition, bool declared, Audit audit)
-        => new(name, scope, definition.Category, definition.DisplayName, declared, definition.Operations, definition.Assignable!, audit);
+    internal static Role Build(string name, RoleScope scope, RoleDefinition definition, bool declared, Audit audit, string? application = null)
+        => new(name, scope, definition.Category, definition.DisplayName, declared, definition.Permissions, definition.Assignable!, audit, application);
 
-    private static bool Same(Role role, RoleDefinition definition)
+    internal static bool Same(Role role, RoleDefinition definition)
         => role.Category == definition.Category
            && role.DisplayName == definition.DisplayName
-           && role.Operations.ToHashSet(StringComparer.Ordinal).SetEquals(definition.Operations)
+           && role.Permissions.ToHashSet().SetEquals(definition.Permissions)
            && role.Assignable.SameAs(definition.Assignable!);
 
-    // The operations exist; a compartment role lets its holder assign compartment roles only, by selector or by
-    // name; every role named exists — in the store, or among the roles declared in the same batch.
-    private async Task<Error?> ValidateAsync(string name, RoleScope scope, RoleDefinition definition, IReadOnlyDictionary<string, RoleScope>? declaring, CancellationToken cancellationToken)
+    // The operations exist, and the assignable list holds.
+    private async Task<Error?> ValidateAsync(string name, RoleScope scope, RoleDefinition definition, CancellationToken cancellationToken)
+        => await UnknownAsync(definition.Permissions, cancellationToken).ConfigureAwait(false) is { } unknown
+            ? RegistryErrors.UnknownOperation(unknown.ToString())
+            : await ValidateAssignableAsync(name, scope, definition.Assignable!, null, cancellationToken).ConfigureAwait(false);
+
+    // A compartment role lets its holder assign compartment roles only, by selector or by name; every role named
+    // exists — in the store, or among the roles declared in the same manifest.
+    internal async Task<Error?> ValidateAssignableAsync(string name, RoleScope scope, AssignableRoles assignable, IReadOnlyDictionary<string, RoleScope>? declaring, CancellationToken cancellationToken)
     {
-        var unknown = await UnknownAsync(definition.Operations, cancellationToken).ConfigureAwait(false);
-        if (unknown is not null)
-            return RegistryErrors.UnknownOperation(unknown);
-        var assignable = definition.Assignable!;
         if (scope == RoleScope.Compartment && assignable.AllPlatform)
             return RegistryErrors.RoleAssignsPlatform(name);
         foreach (var named in assignable.Roles)
@@ -811,7 +723,7 @@ internal sealed class Operators(
 
         if (!AssignmentRules.IsJob(actor))
         {
-            var proposed = await proposals.ProposeAsync(PendingActKind.PlatformRole, subject, role, null, null, null, actor, cancellationToken).ConfigureAwait(false);
+            var proposed = await proposals.ProposeAsync(new ProposedAct(PendingActKind.PlatformRole) { Subject = subject, Role = role }, actor, cancellationToken).ConfigureAwait(false);
             return proposed.IsSuccess ? Result.Success<PendingAct?>(proposed.Value) : Result.Failure<PendingAct?>(proposed.Error!);
         }
         await AssignNowAsync(subject, role, actor, cancellationToken).ConfigureAwait(false);
@@ -919,9 +831,9 @@ internal sealed class AssignmentRules(IRoleStore roles, IMembershipStore members
 
     /// <summary>
     /// The refusal when the actor may not assign every role of <paramref name="roleNames"/> in <paramref name="compartment"/>,
-    /// whoever to — what an invitation, an assignment deferred to someone not known yet, needs; <see langword="null"/> otherwise.
+    /// or on the platform when it is <see langword="null"/>, whoever to — what an invitation, an assignment deferred to someone not known yet, needs; <see langword="null"/> otherwise.
     /// </summary>
-    public async Task<Error?> CoversAsync(Actor actor, Compartment compartment, IReadOnlyCollection<string> roleNames, CancellationToken cancellationToken)
+    public async Task<Error?> CoversAsync(Actor actor, Compartment? compartment, IReadOnlyCollection<string> roleNames, CancellationToken cancellationToken)
     {
         if (roleNames.Contains(RegistryRoles.Owner, StringComparer.Ordinal))
             return RegistryErrors.RoleReserved(RegistryRoles.Owner);
@@ -975,14 +887,15 @@ internal sealed class AssignmentRules(IRoleStore roles, IMembershipStore members
         return null;
     }
 
-    /// <summary>Whether the actor holds <paramref name="operation"/> by one of their roles, on the platform or in <paramref name="compartment"/>.</summary>
-    public async Task<bool> HoldsAsync(Actor actor, Compartment compartment, string operation, CancellationToken cancellationToken)
+    /// <summary>Whether the actor holds <paramref name="operation"/> of the base by one of their roles, on the platform or, when given, in <paramref name="compartment"/>.</summary>
+    public async Task<bool> HoldsAsync(Actor actor, Compartment? compartment, Operation operation, CancellationToken cancellationToken)
     {
         if (IsJob(actor))
             return true;
+        var permission = BaseApplication.Permission(operation);
         var all = (await roles.ListAsync(cancellationToken: cancellationToken).ConfigureAwait(false)).ToDictionary(role => role.Name, StringComparer.Ordinal);
         return (await HeldAsync(actor, compartment, all, cancellationToken).ConfigureAwait(false))
-            .Any(name => all.TryGetValue(name, out var role) && role.Operations.Contains(operation, StringComparer.Ordinal));
+            .Any(name => all.TryGetValue(name, out var role) && role.Permissions.Contains(permission));
     }
 
     // The roles of a person on the platform and, when given, in the compartment; none for an actor who is not a person.
@@ -1186,7 +1099,7 @@ internal sealed class Ownership(
             return Result.Failure<PendingAct?>(rescuable.Error!);
         if (!AssignmentRules.IsJob(actor))
         {
-            var proposed = await proposals.ProposeAsync(PendingActKind.OwnershipRescue, owner, null, compartment, null, null, actor, cancellationToken).ConfigureAwait(false);
+            var proposed = await proposals.ProposeAsync(new ProposedAct(PendingActKind.OwnershipRescue) { Subject = owner, Compartment = compartment }, actor, cancellationToken).ConfigureAwait(false);
             return proposed.IsSuccess ? Result.Success<PendingAct?>(proposed.Value) : Result.Failure<PendingAct?>(proposed.Error!);
         }
         var applied = await ApplyRescueAsync(compartment, owner, actor, cancellationToken).ConfigureAwait(false);
@@ -1269,6 +1182,6 @@ internal sealed class Ownership(
             return;
         var definition = RegistryRoles.OwnerDefinition(null);
         await roles.SaveAsync(new Role(RegistryRoles.Owner, RoleScope.Compartment, definition.Category, definition.DisplayName, Declared: true,
-            definition.Operations, definition.Assignable!, Audit.CreatedBy(actor, time.GetUtcNow())), cancellationToken).ConfigureAwait(false);
+            definition.Permissions, definition.Assignable!, Audit.CreatedBy(actor, time.GetUtcNow())), cancellationToken).ConfigureAwait(false);
     }
 }

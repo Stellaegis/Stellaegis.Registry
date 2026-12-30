@@ -29,7 +29,7 @@ public sealed class InvitationTests
             services.Configure<RegistryOptions>(options => options.Invitations.HandDelivery = handDelivery);
         }).InstalledAsync(Ct);
         Assert.True((await host.Roles.CreateAsync("access_manager", RoleScope.Compartment,
-            new RoleDefinition(RoleCategory.Administration, "Access manager", [RegistryOperations.InvitationsSend.Identity], AssignableRoles.Every(CompartmentRoleSelector.Business)), By, Ct)).IsSuccess);
+            new RoleDefinition(RoleCategory.Administration, "Access manager", [On(RegistryOperations.InvitationsSend)], AssignableRoles.Every(CompartmentRoleSelector.Business)), By, Ct)).IsSuccess);
         foreach (var subject in new[] { John, Jane })
             Assert.True((await host.Memberships.AddAsync(subject, Acme, By, Ct)).IsSuccess);
         Assert.True((await host.Memberships.AssignRoleAsync(John, Acme, "access_manager", By, Ct)).IsSuccess);
@@ -156,7 +156,7 @@ public sealed class InvitationTests
         Assert.True((await host.Compartments.CreateAsync(initech, "Initech", By, Ct)).IsSuccess);
         // An operator who invites, and whose list covers every compartment role: the owner's.
         Assert.True((await host.Roles.CreateAsync("platform_inviter", RoleScope.Platform,
-            new RoleDefinition(RoleCategory.Administration, "Inviter", [RegistryOperations.InvitationsSend.Identity], AssignableRoles.Every(CompartmentRoleSelector.All)), By, Ct)).IsSuccess);
+            new RoleDefinition(RoleCategory.Administration, "Inviter", [On(RegistryOperations.InvitationsSend)], AssignableRoles.Every(CompartmentRoleSelector.All)), By, Ct)).IsSuccess);
         Assert.True((await host.Operators.AssignAsync(Jane, "platform_inviter", By, Ct)).IsSuccess);
 
         Assert.Equal(RegistryErrors.RoleNotAssignableCode, (await invitations.IssueAsync(initech, "boss@initech.test", [], InvitationDelivery.Email, AsJohn, designatesOwner: true, Ct)).Error!.Code);

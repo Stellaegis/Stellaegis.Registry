@@ -377,19 +377,66 @@ internal sealed class UserRepository(SqlConnection connection, Func<SqlTransacti
             Names.AuditOf(row));
 }
 
+/// <summary>The rows of <c>reg.applications</c>.</summary>
+internal sealed class ApplicationRepository(SqlConnection connection, Func<SqlTransaction?> transaction)
+{
+    public async Task<IReadOnlyList<ApplicationRecord>> ListAsync(CancellationToken cancellationToken)
+    {
+        await using var command = new SqlCommand(
+            "select application, names, version, created_at, created_by, modified_at, modified_by from reg.applications order by application",
+            connection, transaction());
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        var applications = new List<ApplicationRecord>();
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            applications.Add(new ApplicationRecord(reader.GetString("application"),
+                JsonSerializer.Deserialize<Dictionary<string, string>>(reader.GetString("names"))!, reader.GetString("version"), Names.AuditOf(reader)));
+        }
+        return applications;
+    }
+
+    public async Task UpsertAsync(ApplicationRecord application, CancellationToken cancellationToken)
+    {
+        await using var command = new SqlCommand(
+            """
+            begin try
+                update reg.applications set names = @names, version = @version, modified_at = @modifiedAt, modified_by = @modifiedBy where application = @application;
+                if @@rowcount = 0
+                    insert into reg.applications (application, names, version, created_at, created_by, modified_at, modified_by) values (@application, @names, @version, @createdAt, @createdBy, @modifiedAt, @modifiedBy);
+            end try
+            begin catch
+                if error_number() not in (2601, 2627) throw;
+                update reg.applications set names = @names, version = @version, modified_at = @modifiedAt, modified_by = @modifiedBy where application = @application;
+            end catch
+            """,
+            connection, transaction());
+        command.Parameters.Add("@application", SqlDbType.NVarChar, Sizes.Text).Value = application.Code;
+        command.Parameters.Add("@names", SqlDbType.NVarChar, Sizes.Max).Value = JsonSerializer.Serialize(new Dictionary<string, string>(application.Names));
+        command.Parameters.Add("@version", SqlDbType.NVarChar, Sizes.Text).Value = application.Version;
+        command.Parameters.Add("@createdAt", SqlDbType.DateTimeOffset).Value = Names.Utc(application.Audit.Created.At);
+        command.Parameters.Add("@createdBy", SqlDbType.NVarChar, Sizes.Text).Value = application.Audit.Created.By.Value;
+        command.Parameters.Add("@modifiedAt", SqlDbType.DateTimeOffset).Value = Names.Utc(application.Audit.Modified.At);
+        command.Parameters.Add("@modifiedBy", SqlDbType.NVarChar, Sizes.Text).Value = application.Audit.Modified.By.Value;
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+}
+
 /// <summary>The rows of <c>reg.operations</c>: the catalogue of what can be granted.</summary>
 internal sealed class CatalogRepository(SqlConnection connection, Func<SqlTransaction?> transaction)
 {
+    // The rows of the permissions given, each in its text: the colon is in neither part.
+    private const string Any = "application + N':' + operation in (select value from string_split(@permissions, N','))";
+
     public async Task<IReadOnlyList<CatalogEntry>> ListAsync(CancellationToken cancellationToken)
     {
         await using var command = new SqlCommand(
-            "select module, operation, kind, declared_second_factor, hardened_second_factor from reg.operations order by module, operation",
+            "select application, module, operation, kind, declared_second_factor, hardened_second_factor from reg.operations order by application, module, operation",
             connection, transaction());
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         var entries = new List<CatalogEntry>();
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
-            entries.Add(new CatalogEntry(reader.GetString("module"), reader.GetString("operation"), Names.KindOf(reader.GetString("kind")),
+            entries.Add(new CatalogEntry(reader.GetString("application"), reader.GetString("module"), reader.GetString("operation"), Names.KindOf(reader.GetString("kind")),
                 reader.GetBoolean("declared_second_factor"), reader.GetBoolean("hardened_second_factor")));
         }
         return entries;
@@ -401,22 +448,24 @@ internal sealed class CatalogRepository(SqlConnection connection, Func<SqlTransa
         await using var command = new SqlCommand(
             """
             begin try
-                update reg.operations set module = @module, kind = @kind, declared_second_factor = @declared where operation = @operation;
+                update reg.operations set module = @module, kind = @kind, declared_second_factor = @declared where application = @application and operation = @operation;
                 if @@rowcount = 0
-                    insert into reg.operations (operation, module, kind, declared_second_factor, hardened_second_factor) values (@operation, @module, @kind, @declared, 0);
+                    insert into reg.operations (application, operation, module, kind, declared_second_factor, hardened_second_factor) values (@application, @operation, @module, @kind, @declared, 0);
             end try
             begin catch
                 if error_number() not in (2601, 2627) throw;
-                update reg.operations set module = @module, kind = @kind, declared_second_factor = @declared where operation = @operation;
+                update reg.operations set module = @module, kind = @kind, declared_second_factor = @declared where application = @application and operation = @operation;
             end catch
             """,
             connection, transaction());
+        var application = command.Parameters.Add("@application", SqlDbType.NVarChar, Sizes.Text);
         var operation = command.Parameters.Add("@operation", SqlDbType.NVarChar, Sizes.Text);
         var module = command.Parameters.Add("@module", SqlDbType.NVarChar, Sizes.Text);
         var kind = command.Parameters.Add("@kind", SqlDbType.NVarChar, Sizes.Text);
         var declared = command.Parameters.Add("@declared", SqlDbType.Bit);
         foreach (var entry in entries)
         {
+            application.Value = entry.Application;
             operation.Value = entry.Operation;
             module.Value = entry.Module;
             kind.Value = Names.Of(entry.Kind);
@@ -425,29 +474,29 @@ internal sealed class CatalogRepository(SqlConnection connection, Func<SqlTransa
         }
     }
 
-    public async Task HardenAsync(IReadOnlyCollection<string> operations, CancellationToken cancellationToken)
+    public async Task HardenAsync(IReadOnlyCollection<Permission> permissions, CancellationToken cancellationToken)
     {
         // string_split gives one empty value for an empty list, which is no operation.
-        if (operations.Count == 0)
+        if (permissions.Count == 0)
             return;
 
         await using var command = new SqlCommand(
-            "update reg.operations set hardened_second_factor = 1 where operation in (select value from string_split(@operations, N','))",
+            $"update reg.operations set hardened_second_factor = 1 where {Any}",
             connection, transaction());
-        command.Parameters.Add("@operations", SqlDbType.NVarChar, Sizes.Max).Value = string.Join(',', operations);
+        command.Parameters.Add("@permissions", SqlDbType.NVarChar, Sizes.Max).Value = string.Join(',', permissions);
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     // The roles that hold any of the operations, before they lose them.
-    public async Task<IReadOnlyList<string>> RolesHoldingAsync(IReadOnlyCollection<string> operations, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<string>> RolesHoldingAsync(IReadOnlyCollection<Permission> permissions, CancellationToken cancellationToken)
     {
-        if (operations.Count == 0)
+        if (permissions.Count == 0)
             return [];
 
         await using var command = new SqlCommand(
-            "select distinct role from reg.role_operations where operation in (select value from string_split(@operations, N',')) order by role",
+            $"select distinct role from reg.role_operations where {Any} order by role",
             connection, transaction());
-        command.Parameters.Add("@operations", SqlDbType.NVarChar, Sizes.Max).Value = string.Join(',', operations);
+        command.Parameters.Add("@permissions", SqlDbType.NVarChar, Sizes.Max).Value = string.Join(',', permissions);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         var roles = new List<string>();
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
@@ -456,23 +505,23 @@ internal sealed class CatalogRepository(SqlConnection connection, Func<SqlTransa
     }
 
     // From the roles first: the catalogue is what their rows reference.
-    public async Task RetireAsync(IReadOnlyCollection<string> operations, CancellationToken cancellationToken)
+    public async Task RetireAsync(IReadOnlyCollection<Permission> permissions, CancellationToken cancellationToken)
     {
-        if (operations.Count == 0)
+        if (permissions.Count == 0)
             return;
 
         await using (var roles = new SqlCommand(
-            "delete from reg.role_operations where operation in (select value from string_split(@operations, N','))",
+            $"delete from reg.role_operations where {Any}",
             connection, transaction()))
         {
-            roles.Parameters.Add("@operations", SqlDbType.NVarChar, Sizes.Max).Value = string.Join(',', operations);
+            roles.Parameters.Add("@permissions", SqlDbType.NVarChar, Sizes.Max).Value = string.Join(',', permissions);
             await roles.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
 
         await using var catalogue = new SqlCommand(
-            "delete from reg.operations where operation in (select value from string_split(@operations, N','))",
+            $"delete from reg.operations where {Any}",
             connection, transaction());
-        catalogue.Parameters.Add("@operations", SqlDbType.NVarChar, Sizes.Max).Value = string.Join(',', operations);
+        catalogue.Parameters.Add("@permissions", SqlDbType.NVarChar, Sizes.Max).Value = string.Join(',', permissions);
         await catalogue.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 }
@@ -486,11 +535,11 @@ internal sealed class RoleRepository(SqlConnection connection, Func<SqlTransacti
     public async Task<IReadOnlyList<Role>> ListAsync(string? name, RoleScope? scope, CancellationToken cancellationToken)
     {
         // Three reads rather than one join: a role's operations and its assignable roles would multiply each other.
-        var rows = new List<(string Name, RoleScope Scope, RoleCategory Category, string DisplayName, bool Declared, CompartmentRoleSelector AssignsCompartment, bool AssignsPlatform, Audit Audit)>();
+        var rows = new List<(string Name, RoleScope Scope, RoleCategory Category, string DisplayName, bool Declared, CompartmentRoleSelector AssignsCompartment, bool AssignsPlatform, Audit Audit, string? Application)>();
         await using (var command = new SqlCommand(
             $"""
             select r.role, r.scope, r.category, r.display_name, r.declared, r.assigns_compartment, r.assigns_platform,
-                   r.created_at, r.created_by, r.modified_at, r.modified_by
+                   r.created_at, r.created_by, r.modified_at, r.modified_by, r.application
             from reg.roles r
             where {Filter}
             order by r.role
@@ -503,21 +552,22 @@ internal sealed class RoleRepository(SqlConnection connection, Func<SqlTransacti
             {
                 rows.Add((reader.GetString("role"), Names.ScopeOf(reader.GetString("scope")), Names.CategoryOf(reader.GetString("category")),
                     reader.GetString("display_name"), reader.GetBoolean("declared"), Names.SelectorOf(reader.GetString("assigns_compartment")),
-                    reader.GetBoolean("assigns_platform"), Names.AuditOf(reader)));
+                    reader.GetBoolean("assigns_platform"), Names.AuditOf(reader),
+                    reader.IsDBNull("application") ? null : reader.GetString("application")));
             }
         }
 
         var operations = await ListValuesAsync(
-            $"select o.role, o.operation as value from reg.role_operations o join reg.roles r on r.role = o.role where {Filter} order by o.operation",
+            $"select o.role, o.application + N':' + o.operation as value from reg.role_operations o join reg.roles r on r.role = o.role where {Filter} order by o.application, o.operation",
             name, scope, cancellationToken).ConfigureAwait(false);
         var assignable = await ListValuesAsync(
             $"select a.role, a.assignable_role as value from reg.role_assignable_roles a join reg.roles r on r.role = a.role where {Filter} order by a.assignable_role",
             name, scope, cancellationToken).ConfigureAwait(false);
         return rows
             .Select(row => new Role(row.Name, row.Scope, row.Category, row.DisplayName, row.Declared,
-                operations.GetValueOrDefault(row.Name, []),
+                operations.GetValueOrDefault(row.Name, []).Order(StringComparer.Ordinal).Select(Permission.Parse).ToList(),
                 new AssignableRoles(row.AssignsCompartment, row.AssignsPlatform, assignable.GetValueOrDefault(row.Name, [])),
-                row.Audit))
+                row.Audit, row.Application))
             .ToList();
     }
 
@@ -526,17 +576,18 @@ internal sealed class RoleRepository(SqlConnection connection, Func<SqlTransacti
         await using var command = new SqlCommand(
             """
             begin try
-                update reg.roles set scope = @scope, category = @category, display_name = @displayName, declared = @declared, assigns_compartment = @assignsCompartment, assigns_platform = @assignsPlatform, modified_at = @modifiedAt, modified_by = @modifiedBy where role = @role;
+                update reg.roles set application = @application, scope = @scope, category = @category, display_name = @displayName, declared = @declared, assigns_compartment = @assignsCompartment, assigns_platform = @assignsPlatform, modified_at = @modifiedAt, modified_by = @modifiedBy where role = @role;
                 if @@rowcount = 0
-                    insert into reg.roles (role, scope, category, display_name, declared, assigns_compartment, assigns_platform, created_at, created_by, modified_at, modified_by) values (@role, @scope, @category, @displayName, @declared, @assignsCompartment, @assignsPlatform, @createdAt, @createdBy, @modifiedAt, @modifiedBy);
+                    insert into reg.roles (role, application, scope, category, display_name, declared, assigns_compartment, assigns_platform, created_at, created_by, modified_at, modified_by) values (@role, @application, @scope, @category, @displayName, @declared, @assignsCompartment, @assignsPlatform, @createdAt, @createdBy, @modifiedAt, @modifiedBy);
             end try
             begin catch
                 if error_number() not in (2601, 2627) throw;
-                update reg.roles set scope = @scope, category = @category, display_name = @displayName, declared = @declared, assigns_compartment = @assignsCompartment, assigns_platform = @assignsPlatform, modified_at = @modifiedAt, modified_by = @modifiedBy where role = @role;
+                update reg.roles set application = @application, scope = @scope, category = @category, display_name = @displayName, declared = @declared, assigns_compartment = @assignsCompartment, assigns_platform = @assignsPlatform, modified_at = @modifiedAt, modified_by = @modifiedBy where role = @role;
             end catch
             """,
             connection, transaction());
         command.Parameters.Add("@role", SqlDbType.NVarChar, Sizes.Text).Value = role.Name;
+        command.Parameters.Add("@application", SqlDbType.NVarChar, Sizes.Text).Value = (object?)role.Application ?? DBNull.Value;
         command.Parameters.Add("@scope", SqlDbType.NVarChar, Sizes.Text).Value = Names.Of(role.Scope);
         command.Parameters.Add("@category", SqlDbType.NVarChar, Sizes.Text).Value = Names.Of(role.Category);
         command.Parameters.Add("@displayName", SqlDbType.NVarChar, Sizes.Text).Value = role.DisplayName;
@@ -557,16 +608,18 @@ internal sealed class RoleRepository(SqlConnection connection, Func<SqlTransacti
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task InsertOperationsAsync(string role, string[] operations, CancellationToken cancellationToken)
+    public async Task InsertOperationsAsync(string role, Permission[] permissions, CancellationToken cancellationToken)
     {
         await using var command = new SqlCommand(
-            "insert into reg.role_operations (role, operation) values (@role, @operation)",
+            "insert into reg.role_operations (role, application, operation) values (@role, @application, @operation)",
             connection, transaction());
         command.Parameters.Add("@role", SqlDbType.NVarChar, Sizes.Text).Value = role;
+        var application = command.Parameters.Add("@application", SqlDbType.NVarChar, Sizes.Text);
         var operation = command.Parameters.Add("@operation", SqlDbType.NVarChar, Sizes.Text);
-        foreach (var value in operations)
+        foreach (var permission in permissions)
         {
-            operation.Value = value;
+            application.Value = permission.Application;
+            operation.Value = permission.Operation;
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
     }
@@ -815,7 +868,7 @@ internal sealed class InvitationRepository(SqlConnection connection, Func<SqlTra
 {
     private const string Select = """
         select i.invitation_id, i.token_hash, i.compartment, i.email, i.designates_owner, i.delivery, i.issued_at, i.issued_by,
-               i.expires_at, i.accepted_at, i.accepted_by, i.revoked_at, i.revoked_by, r.role
+               i.expires_at, i.accepted_at, i.accepted_by, i.revoked_at, i.revoked_by, i.validated_at, i.validated_by, r.role
         from reg.invitations i
         left join reg.invitation_roles r on r.invitation_id = i.invitation_id
         """;
@@ -836,10 +889,10 @@ internal sealed class InvitationRepository(SqlConnection connection, Func<SqlTra
         return (await ReadAsync(command, cancellationToken).ConfigureAwait(false)).SingleOrDefault();
     }
 
-    public async Task<IReadOnlyList<Invitation>> ListByCompartmentAsync(string compartment, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<Invitation>> ListByCompartmentAsync(string? compartment, CancellationToken cancellationToken)
     {
-        await using var command = new SqlCommand($"{Select} where i.compartment = @compartment {Order}", connection, transaction());
-        command.Parameters.Add("@compartment", SqlDbType.NVarChar, Sizes.Text).Value = compartment;
+        await using var command = new SqlCommand($"{Select} where i.compartment = @compartment or (@compartment is null and i.compartment is null) {Order}", connection, transaction());
+        command.Parameters.Add("@compartment", SqlDbType.NVarChar, Sizes.Text).Value = (object?)compartment ?? DBNull.Value;
         return await ReadAsync(command, cancellationToken).ConfigureAwait(false);
     }
 
@@ -847,20 +900,22 @@ internal sealed class InvitationRepository(SqlConnection connection, Func<SqlTra
     {
         await using (var command = new SqlCommand(
             """
-            insert into reg.invitations (invitation_id, token_hash, compartment, email, designates_owner, delivery, issued_at, issued_by, expires_at)
-            values (@id, @hash, @compartment, @email, @designatesOwner, @delivery, @issuedAt, @issuedBy, @expiresAt)
+            insert into reg.invitations (invitation_id, token_hash, compartment, email, designates_owner, delivery, issued_at, issued_by, expires_at, validated_at, validated_by)
+            values (@id, @hash, @compartment, @email, @designatesOwner, @delivery, @issuedAt, @issuedBy, @expiresAt, @validatedAt, @validatedBy)
             """,
             connection, transaction()))
         {
             command.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = invitation.InvitationId;
             command.Parameters.Add("@hash", SqlDbType.NVarChar, Sizes.Text).Value = invitation.TokenHash;
-            command.Parameters.Add("@compartment", SqlDbType.NVarChar, Sizes.Text).Value = invitation.Compartment.Value;
+            command.Parameters.Add("@compartment", SqlDbType.NVarChar, Sizes.Text).Value = (object?)invitation.Compartment?.Value ?? DBNull.Value;
             command.Parameters.Add("@email", SqlDbType.NVarChar, Sizes.Text).Value = invitation.Email;
             command.Parameters.Add("@designatesOwner", SqlDbType.Bit).Value = invitation.DesignatesOwner;
             command.Parameters.Add("@delivery", SqlDbType.NVarChar, Sizes.Text).Value = invitation.Delivery == InvitationDelivery.Hand ? "hand" : "email";
             command.Parameters.Add("@issuedAt", SqlDbType.DateTimeOffset).Value = Names.Utc(invitation.Issued.At);
             command.Parameters.Add("@issuedBy", SqlDbType.NVarChar, Sizes.Text).Value = invitation.Issued.By.Value;
             command.Parameters.Add("@expiresAt", SqlDbType.DateTimeOffset).Value = Names.Utc(invitation.ExpiresAt);
+            command.Parameters.Add("@validatedAt", SqlDbType.DateTimeOffset).Value = invitation.Validated is { } validated ? Names.Utc(validated.At) : DBNull.Value;
+            command.Parameters.Add("@validatedBy", SqlDbType.NVarChar, Sizes.Text).Value = (object?)invitation.Validated?.By.Value ?? DBNull.Value;
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
 
@@ -917,29 +972,32 @@ internal sealed class InvitationRepository(SqlConnection connection, Func<SqlTra
     private static async Task<IReadOnlyList<Invitation>> ReadAsync(SqlCommand command, CancellationToken cancellationToken)
     {
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        var rows = new List<(Guid InvitationId, string TokenHash, string Compartment, string Email, bool DesignatesOwner, string Delivery,
+        var rows = new List<(Guid InvitationId, string TokenHash, string? Compartment, string Email, bool DesignatesOwner, string Delivery,
             DateTimeOffset IssuedAt, string IssuedBy, DateTimeOffset ExpiresAt, DateTimeOffset? AcceptedAt, string? AcceptedBy,
-            DateTimeOffset? RevokedAt, string? RevokedBy, string? Role)>();
+            DateTimeOffset? RevokedAt, string? RevokedBy, DateTimeOffset? ValidatedAt, string? ValidatedBy, string? Role)>();
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
-            rows.Add((reader.GetGuid("invitation_id"), reader.GetString("token_hash"), reader.GetString("compartment"), reader.GetString("email"),
+            rows.Add((reader.GetGuid("invitation_id"), reader.GetString("token_hash"), reader.IsDBNull("compartment") ? null : reader.GetString("compartment"), reader.GetString("email"),
                 reader.GetBoolean("designates_owner"), reader.GetString("delivery"),
                 reader.GetFieldValue<DateTimeOffset>("issued_at"), reader.GetString("issued_by"), reader.GetFieldValue<DateTimeOffset>("expires_at"),
                 reader.IsDBNull("accepted_at") ? null : reader.GetFieldValue<DateTimeOffset>("accepted_at"),
                 reader.IsDBNull("accepted_by") ? null : reader.GetString("accepted_by"),
                 reader.IsDBNull("revoked_at") ? null : reader.GetFieldValue<DateTimeOffset>("revoked_at"),
                 reader.IsDBNull("revoked_by") ? null : reader.GetString("revoked_by"),
+                reader.IsDBNull("validated_at") ? null : reader.GetFieldValue<DateTimeOffset>("validated_at"),
+                reader.IsDBNull("validated_by") ? null : reader.GetString("validated_by"),
                 reader.IsDBNull("role") ? null : reader.GetString("role")));
         }
         return rows.GroupBy(row => row.InvitationId).Select(group =>
         {
             var first = group.First();
-            return new Invitation(first.InvitationId, first.TokenHash, Compartment.Parse(first.Compartment), first.Email,
+            return new Invitation(first.InvitationId, first.TokenHash, first.Compartment is null ? null : Compartment.Parse(first.Compartment), first.Email,
                 group.Where(row => row.Role is not null).Select(row => row.Role!).ToList(), first.DesignatesOwner,
                 first.Delivery == "hand" ? InvitationDelivery.Hand : InvitationDelivery.Email,
                 new Stamp(Utc(first.IssuedAt), Actor.Parse(first.IssuedBy)), Utc(first.ExpiresAt),
                 first.AcceptedAt is { } accepted ? Utc(accepted) : null, first.AcceptedBy,
-                first.RevokedAt is { } revoked ? new Stamp(Utc(revoked), Actor.Parse(first.RevokedBy!)) : null);
+                first.RevokedAt is { } revoked ? new Stamp(Utc(revoked), Actor.Parse(first.RevokedBy!)) : null,
+                first.ValidatedAt is { } validated ? new Stamp(Utc(validated), Actor.Parse(first.ValidatedBy!)) : null);
         }).ToList();
     }
 
@@ -949,7 +1007,10 @@ internal sealed class InvitationRepository(SqlConnection connection, Func<SqlTra
 /// <summary>The rows of <c>reg.pending_acts</c>.</summary>
 internal sealed class PendingActRepository(SqlConnection connection, Func<SqlTransaction?> transaction)
 {
-    // The definition as JSON, in the names of the routes.
+    private sealed record InvitationJson(string Email, string[] Roles, string Delivery);
+
+    // The definition as JSON, in the names of the routes. An act of before Registry 8 names its operations without an
+    // application: they are the base's, as its script gave it those of the catalogue.
     private sealed record DefinitionJson(string Scope, string Category, string DisplayName, string[] Operations, string AssignsCompartment, bool AssignsPlatform, string[] AssignableRoles);
 
     public async Task<IReadOnlyList<PendingAct>> ListAsync(Guid? actId, CancellationToken cancellationToken)
@@ -957,7 +1018,7 @@ internal sealed class PendingActRepository(SqlConnection connection, Func<SqlTra
         await using var command = new SqlCommand(
             """
             select act_id, kind, subject, role, compartment, definition, proposed_at, proposed_by, expires_at, validated_at,
-                   validated_by, rejected_at, rejected_by, consumed_at
+                   validated_by, rejected_at, rejected_by, consumed_at, invitation
             from reg.pending_acts
             where (@actId is null or act_id = @actId) order by proposed_at desc, act_id
             """,
@@ -974,8 +1035,8 @@ internal sealed class PendingActRepository(SqlConnection connection, Func<SqlTra
     {
         await using var command = new SqlCommand(
             """
-            insert into reg.pending_acts (act_id, kind, subject, role, compartment, definition, proposed_at, proposed_by, expires_at)
-            values (@id, @kind, @subject, @role, @compartment, @definition, @proposedAt, @proposedBy, @expiresAt)
+            insert into reg.pending_acts (act_id, kind, subject, role, compartment, definition, invitation, proposed_at, proposed_by, expires_at)
+            values (@id, @kind, @subject, @role, @compartment, @definition, @invitation, @proposedAt, @proposedBy, @expiresAt)
             """,
             connection, transaction());
         command.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = act.ActId;
@@ -985,6 +1046,9 @@ internal sealed class PendingActRepository(SqlConnection connection, Func<SqlTra
         command.Parameters.Add("@compartment", SqlDbType.NVarChar, Sizes.Text).Value = (object?)act.Compartment?.Value ?? DBNull.Value;
         command.Parameters.Add("@definition", SqlDbType.NVarChar, Sizes.Max).Value = act.Definition is { } definition
             ? JsonSerializer.Serialize(ToJson(act.Scope!.Value, definition))
+            : DBNull.Value;
+        command.Parameters.Add("@invitation", SqlDbType.NVarChar, Sizes.Max).Value = act.Invitation is { } invitation
+            ? JsonSerializer.Serialize(new InvitationJson(invitation.Email, invitation.Roles.ToArray(), invitation.Delivery == InvitationDelivery.Hand ? "hand" : "email"))
             : DBNull.Value;
         command.Parameters.Add("@proposedAt", SqlDbType.DateTimeOffset).Value = Names.Utc(act.Proposed.At);
         command.Parameters.Add("@proposedBy", SqlDbType.NVarChar, Sizes.Text).Value = act.Proposed.By.Value;
@@ -1005,21 +1069,31 @@ internal sealed class PendingActRepository(SqlConnection connection, Func<SqlTra
         return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
     }
 
-    // One statement: the act is validated, for this person and this author, open and not spent — then spent.
-    public async Task<bool> ConsumeAsync(Guid id, string subject, string proposedBy, DateTimeOffset now, CancellationToken cancellationToken)
+    // One statement: the act is validated, for this person or for nobody named, and this author, open and not spent — then spent.
+    public async Task<bool> ConsumeAsync(Guid id, PendingActKind kind, string? subject, string proposedBy, DateTimeOffset now, CancellationToken cancellationToken)
     {
         await using var command = new SqlCommand(
             """
             update reg.pending_acts set consumed_at = @now
-            where act_id = @id and kind = 'hand_delivery' and subject = @subject and proposed_by = @proposedBy
+            where act_id = @id and kind = @kind and (subject = @subject or (@subject is null and subject is null)) and proposed_by = @proposedBy
               and validated_at is not null and consumed_at is null and expires_at > @now
             """,
             connection, transaction());
         command.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = id;
-        command.Parameters.Add("@subject", SqlDbType.NVarChar, Sizes.Text).Value = subject;
+        command.Parameters.Add("@kind", SqlDbType.NVarChar, Sizes.Text).Value = KindOf(kind);
+        command.Parameters.Add("@subject", SqlDbType.NVarChar, Sizes.Text).Value = (object?)subject ?? DBNull.Value;
         command.Parameters.Add("@proposedBy", SqlDbType.NVarChar, Sizes.Text).Value = proposedBy;
         command.Parameters.Add("@now", SqlDbType.DateTimeOffset).Value = Names.Utc(now);
         return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
+    }
+
+    public async Task<int> DeleteInvitationsBeforeAsync(DateTimeOffset before, CancellationToken cancellationToken)
+    {
+        await using var command = new SqlCommand(
+            "delete from reg.pending_acts where kind = 'operator_invitation' and expires_at < @before",
+            connection, transaction());
+        command.Parameters.Add("@before", SqlDbType.DateTimeOffset).Value = Names.Utc(before);
+        return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private static string KindOf(PendingActKind kind) => kind switch
@@ -1028,6 +1102,7 @@ internal sealed class PendingActRepository(SqlConnection connection, Func<SqlTra
         PendingActKind.RoleDefinition => "role_definition",
         PendingActKind.OwnershipRescue => "ownership_rescue",
         PendingActKind.HandDelivery => "hand_delivery",
+        PendingActKind.OperatorInvitation => "operator_invitation",
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown act."),
     };
 
@@ -1040,27 +1115,32 @@ internal sealed class PendingActRepository(SqlConnection connection, Func<SqlTra
             "role_definition" => PendingActKind.RoleDefinition,
             "ownership_rescue" => PendingActKind.OwnershipRescue,
             "hand_delivery" => PendingActKind.HandDelivery,
+            "operator_invitation" => PendingActKind.OperatorInvitation,
             _ => throw new InvalidOperationException($"reg.pending_acts holds the kind '{name}', which this package does not know."),
         };
         var json = row.IsDBNull("definition") ? null : JsonSerializer.Deserialize<DefinitionJson>(row.GetString("definition"));
+        var invitation = row.IsDBNull("invitation") ? null : JsonSerializer.Deserialize<InvitationJson>(row.GetString("invitation"));
         return new PendingAct(row.GetGuid("act_id"), kind,
             row.IsDBNull("subject") ? null : row.GetString("subject"),
             row.IsDBNull("role") ? null : row.GetString("role"),
             row.IsDBNull("compartment") ? null : Compartment.Parse(row.GetString("compartment")),
             json is null ? null : Names.ScopeOf(json.Scope),
-            json is null ? null : new RoleDefinition(Names.CategoryOf(json.Category), json.DisplayName, json.Operations,
+            json is null ? null : new RoleDefinition(Names.CategoryOf(json.Category), json.DisplayName,
+                json.Operations.Select(text => Permission.Parse(text.Contains(':', StringComparison.Ordinal) ? text : $"{BaseApplication.Code}:{text}")).ToList(),
                 new AssignableRoles(Names.SelectorOf(json.AssignsCompartment), json.AssignsPlatform, json.AssignableRoles)),
             new Stamp(Utc(row.GetFieldValue<DateTimeOffset>("proposed_at")), Actor.Parse(row.GetString("proposed_by"))),
             Utc(row.GetFieldValue<DateTimeOffset>("expires_at")),
             row.IsDBNull("validated_at") ? null : new Stamp(Utc(row.GetFieldValue<DateTimeOffset>("validated_at")), Actor.Parse(row.GetString("validated_by"))),
             row.IsDBNull("rejected_at") ? null : new Stamp(Utc(row.GetFieldValue<DateTimeOffset>("rejected_at")), Actor.Parse(row.GetString("rejected_by"))),
-            row.IsDBNull("consumed_at") ? null : Utc(row.GetFieldValue<DateTimeOffset>("consumed_at")));
+            row.IsDBNull("consumed_at") ? null : Utc(row.GetFieldValue<DateTimeOffset>("consumed_at")),
+            invitation is null ? null : new OperatorInvitation(invitation.Email, invitation.Roles, invitation.Delivery == "hand" ? InvitationDelivery.Hand : InvitationDelivery.Email));
     }
 
     private static DefinitionJson ToJson(RoleScope scope, RoleDefinition definition)
     {
         var assignable = definition.Assignable ?? Stellaegis.Registry.AssignableRoles.None;
-        return new DefinitionJson(Names.Of(scope), Names.Of(definition.Category), definition.DisplayName, definition.Operations.ToArray(),
+        return new DefinitionJson(Names.Of(scope), Names.Of(definition.Category), definition.DisplayName,
+            definition.Permissions.Select(permission => permission.ToString()).ToArray(),
             Names.Of(assignable.Compartment), assignable.AllPlatform, assignable.Roles.ToArray());
     }
 

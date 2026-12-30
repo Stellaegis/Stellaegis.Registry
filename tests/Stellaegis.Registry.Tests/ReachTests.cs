@@ -25,7 +25,7 @@ public sealed class ReachTests
     {
         var host = await new TestHost().InstalledAsync(Ct);
         Assert.True((await host.Roles.CreateAsync("access_manager", RoleScope.Compartment,
-            new RoleDefinition(RoleCategory.Administration, "Access manager", [RegistryOperations.MembershipsGrant.Identity], AssignableRoles.Every(CompartmentRoleSelector.Business)), By, Ct)).IsSuccess);
+            new RoleDefinition(RoleCategory.Administration, "Access manager", [On(RegistryOperations.MembershipsGrant)], AssignableRoles.Every(CompartmentRoleSelector.Business)), By, Ct)).IsSuccess);
         foreach (var subject in new[] { John, Jane })
             Assert.True((await host.Memberships.AddAsync(subject, Acme, By, Ct)).IsSuccess);
         Assert.True((await host.Memberships.AssignRoleAsync(John, Acme, "access_manager", By, Ct)).IsSuccess);
@@ -81,7 +81,7 @@ public sealed class ReachTests
         var memberships = scope.ServiceProvider.GetRequiredService<IMemberships>();
         var roles = scope.ServiceProvider.GetRequiredService<IRoles>();
         Assert.True((await roles.CreateAsync("access_manager", RoleScope.Compartment,
-            new RoleDefinition(RoleCategory.Administration, "Access manager", [RegistryOperations.DirectoryDeactivate.Identity], AssignableRoles.Every(CompartmentRoleSelector.Business)), By, Ct)).IsSuccess);
+            new RoleDefinition(RoleCategory.Administration, "Access manager", [On(RegistryOperations.DirectoryDeactivate)], AssignableRoles.Every(CompartmentRoleSelector.Business)), By, Ct)).IsSuccess);
         foreach (var subject in new[] { John, Jane })
             Assert.True((await memberships.AddAsync(subject, Acme, By, Ct)).IsSuccess);
         Assert.True((await memberships.AssignRoleAsync(John, Acme, "access_manager", By, Ct)).IsSuccess);

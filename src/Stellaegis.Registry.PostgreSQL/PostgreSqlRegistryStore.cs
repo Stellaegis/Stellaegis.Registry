@@ -7,14 +7,14 @@ using Stellaegis.Primitives.Data;
 namespace Stellaegis.Registry.PostgreSQL;
 
 /// <summary>
-/// The six stores of the registry on PostgreSQL, in the schema <c>reg</c>: one object, one data source, the
+/// The stores of the registry on PostgreSQL, in the schema <c>reg</c>: one object, one data source, the
 /// repositories of <see cref="RegistryDatabase"/> handed out by a unit of work of <c>Stellaegis.Primitives.Data</c>.
 /// Each read is one query on its own unit of work; a role and its operations are written in one transaction, as
 /// is the catalogue, so that the projector never reads a role half replaced. No connection outlives a call, and
 /// none is shared between two.
 /// </summary>
 internal sealed class PostgreSqlRegistryStore
-    : ICompartmentStore, IUserStore, ICatalogStore, IRoleStore, IMembershipStore, IOperatorStore, IInvitationStore, IPendingActStore, IAsyncDisposable, IDisposable
+    : ICompartmentStore, IUserStore, IApplicationStore, ICatalogStore, IRoleStore, IMembershipStore, IOperatorStore, IInvitationStore, IPendingActStore, IAsyncDisposable, IDisposable
 {
     private readonly NpgsqlDataSource _dataSource;
     private readonly AdoUnitOfWorkFactory<RegistryDatabase> _units;
@@ -30,6 +30,7 @@ internal sealed class PostgreSqlRegistryStore
         var registry = new RepositoryRegistry<RegistryDatabase>()
             .Add<CompartmentRepository>((connection, transaction) => new CompartmentRepository((NpgsqlConnection)connection, () => (NpgsqlTransaction?)transaction()))
             .Add<UserRepository>((connection, transaction) => new UserRepository((NpgsqlConnection)connection, () => (NpgsqlTransaction?)transaction()))
+            .Add<ApplicationRepository>((connection, transaction) => new ApplicationRepository((NpgsqlConnection)connection, () => (NpgsqlTransaction?)transaction()))
             .Add<CatalogRepository>((connection, transaction) => new CatalogRepository((NpgsqlConnection)connection, () => (NpgsqlTransaction?)transaction()))
             .Add<RoleRepository>((connection, transaction) => new RoleRepository((NpgsqlConnection)connection, () => (NpgsqlTransaction?)transaction()))
             .Add<MembershipRepository>((connection, transaction) => new MembershipRepository((NpgsqlConnection)connection, () => (NpgsqlTransaction?)transaction()))
@@ -120,11 +121,17 @@ internal sealed class PostgreSqlRegistryStore
         return await uow.Repo<PendingActRepository>().ListAsync(null, cancellationToken).ConfigureAwait(false);
     }
 
-    async Task<bool> IPendingActStore.TryConsumeAsync(Guid actId, string subject, Actor proposedBy, DateTimeOffset now, CancellationToken cancellationToken)
+    async Task<bool> IPendingActStore.TryConsumeAsync(Guid actId, PendingActKind kind, string? subject, Actor proposedBy, DateTimeOffset now, CancellationToken cancellationToken)
     {
         Guard.NotNull(proposedBy);
         await using var uow = await _units.OpenAsync(cancellationToken).ConfigureAwait(false);
-        return await uow.Repo<PendingActRepository>().ConsumeAsync(actId, subject, proposedBy.Value, now, cancellationToken).ConfigureAwait(false);
+        return await uow.Repo<PendingActRepository>().ConsumeAsync(actId, kind, subject, proposedBy.Value, now, cancellationToken).ConfigureAwait(false);
+    }
+
+    async Task<int> IPendingActStore.DeleteInvitationsBeforeAsync(DateTimeOffset before, CancellationToken cancellationToken)
+    {
+        await using var uow = await _units.OpenAsync(cancellationToken).ConfigureAwait(false);
+        return await uow.Repo<PendingActRepository>().DeleteInvitationsBeforeAsync(before, cancellationToken).ConfigureAwait(false);
     }
 
     async Task<bool> IPendingActStore.MarkValidatedAsync(Guid actId, Stamp validated, CancellationToken cancellationToken)
@@ -225,11 +232,10 @@ internal sealed class PostgreSqlRegistryStore
         return await uow.Repo<InvitationRepository>().FindByTokenHashAsync(tokenHash, cancellationToken).ConfigureAwait(false);
     }
 
-    async Task<IReadOnlyList<Invitation>> IInvitationStore.ListByCompartmentAsync(Compartment compartment, CancellationToken cancellationToken)
+    async Task<IReadOnlyList<Invitation>> IInvitationStore.ListByCompartmentAsync(Compartment? compartment, CancellationToken cancellationToken)
     {
-        Guard.NotNull(compartment);
         await using var uow = await _units.OpenAsync(cancellationToken).ConfigureAwait(false);
-        return await uow.Repo<InvitationRepository>().ListByCompartmentAsync(compartment.Value, cancellationToken).ConfigureAwait(false);
+        return await uow.Repo<InvitationRepository>().ListByCompartmentAsync(compartment?.Value, cancellationToken).ConfigureAwait(false);
     }
 
     async Task<bool> IInvitationStore.RevokeAsync(Guid invitationId, Stamp revoked, CancellationToken cancellationToken)
@@ -257,6 +263,21 @@ internal sealed class PostgreSqlRegistryStore
         await uow.Repo<UserRepository>().UpsertAsync(user, cancellationToken).ConfigureAwait(false);
     }
 
+    // ── Applications ─────────────────────────────────────────────────────────
+
+    async Task<IReadOnlyList<ApplicationRecord>> IApplicationStore.ListAsync(CancellationToken cancellationToken)
+    {
+        await using var uow = await _units.OpenAsync(cancellationToken).ConfigureAwait(false);
+        return await uow.Repo<ApplicationRepository>().ListAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    async Task IApplicationStore.SaveAsync(ApplicationRecord application, CancellationToken cancellationToken)
+    {
+        Guard.NotNull(application);
+        await using var uow = await _units.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await uow.Repo<ApplicationRepository>().UpsertAsync(application, cancellationToken).ConfigureAwait(false);
+    }
+
     // ── Catalogue ────────────────────────────────────────────────────────────
 
     async Task<IReadOnlyList<CatalogEntry>> ICatalogStore.ListAsync(CancellationToken cancellationToken)
@@ -272,25 +293,25 @@ internal sealed class PostgreSqlRegistryStore
             return;
         // One statement, hence one transaction: the catalogue is never read half recorded.
         await using var uow = await _units.OpenAsync(cancellationToken).ConfigureAwait(false);
-        await uow.Repo<CatalogRepository>().UpsertAsync(entries.DistinctBy(e => e.Operation, StringComparer.Ordinal).ToList(), cancellationToken).ConfigureAwait(false);
+        await uow.Repo<CatalogRepository>().UpsertAsync(entries.DistinctBy(e => e.Permission).ToList(), cancellationToken).ConfigureAwait(false);
     }
 
-    async Task ICatalogStore.HardenAsync(IReadOnlyCollection<string> operations, CancellationToken cancellationToken)
+    async Task ICatalogStore.HardenAsync(IReadOnlyCollection<Permission> permissions, CancellationToken cancellationToken)
     {
-        Guard.NotNull(operations);
+        Guard.NotNull(permissions);
         await using var uow = await _units.OpenAsync(cancellationToken).ConfigureAwait(false);
-        await uow.Repo<CatalogRepository>().HardenAsync(operations, cancellationToken).ConfigureAwait(false);
+        await uow.Repo<CatalogRepository>().HardenAsync(permissions, cancellationToken).ConfigureAwait(false);
     }
 
-    async Task<IReadOnlyList<string>> ICatalogStore.RetireAsync(IReadOnlyCollection<string> operations, CancellationToken cancellationToken)
+    async Task<IReadOnlyList<string>> ICatalogStore.RetireAsync(IReadOnlyCollection<Permission> permissions, CancellationToken cancellationToken)
     {
-        Guard.NotNull(operations);
-        if (operations.Count == 0)
+        Guard.NotNull(permissions);
+        if (permissions.Count == 0)
             return [];
         await using var uow = await _units.OpenAndBeginAsync(cancellationToken).ConfigureAwait(false);
         var catalog = uow.Repo<CatalogRepository>();
-        var touched = await catalog.RolesHoldingAsync(operations, cancellationToken).ConfigureAwait(false);
-        await catalog.RetireAsync(operations, cancellationToken).ConfigureAwait(false);
+        var touched = await catalog.RolesHoldingAsync(permissions, cancellationToken).ConfigureAwait(false);
+        await catalog.RetireAsync(permissions, cancellationToken).ConfigureAwait(false);
         await uow.CommitAsync(cancellationToken).ConfigureAwait(false);
         return touched;
     }
@@ -319,9 +340,9 @@ internal sealed class PostgreSqlRegistryStore
         var roles = uow.Repo<RoleRepository>();
         await roles.UpsertAsync(role, cancellationToken).ConfigureAwait(false);
         await roles.DeleteOperationsAsync(role.Name, cancellationToken).ConfigureAwait(false);
-        var operations = role.Operations.Distinct(StringComparer.Ordinal).ToArray();
-        if (operations.Length > 0)
-            await roles.InsertOperationsAsync(role.Name, operations, cancellationToken).ConfigureAwait(false);
+        var permissions = role.Permissions.Distinct().ToArray();
+        if (permissions.Length > 0)
+            await roles.InsertOperationsAsync(role.Name, permissions, cancellationToken).ConfigureAwait(false);
         await roles.DeleteAssignableAsync(role.Name, cancellationToken).ConfigureAwait(false);
         var assignable = role.Assignable.Roles.Distinct(StringComparer.Ordinal).ToArray();
         if (assignable.Length > 0)

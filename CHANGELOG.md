@@ -5,29 +5,91 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [8.0.0] — Unreleased
 
-### Fixed
+Several applications share one base, and a right is an operation in one of them. Each application declares itself by a
+manifest the installation records; the base is one, with five platform roles ready. An operator is invited like anyone,
+once a second person has decided. Runs on `Stellaegis.Primitives` 6.2.0; hands its rights to `Stellaegis.Access` 7.0.0.
 
-- **The example host revokes a person's tokens when their password changes**, as it does when their account is
-  blocked. It subscribed to `UserBlocked` alone: a refresh token obtained with a stolen password kept issuing tokens
-  after the reset. A host composed like the example adds the same subscription to its bus; the CHANGELOG of
-  `Stellaegis.Issuer`, 5.4.3, gives it.
+### Added
+
+- **The applications.** `ApplicationManifest`: a code, a name, a version, the modules, the roles, what the owner of a
+  compartment is given, the clients, the services. Taken from the code in one process, or from the file an application
+  apart delivers, `ToJson()` and `Parse(json)`. `IApplications.CompareAsync` says what a version changes and how many
+  people it reaches; `InstallAsync` applies it. An older version is refused unless asked for.
+- **Five platform roles of the base**, `BaseApplication.Manifest(version, modules)`: `super_admin`, `security_manager`,
+  `compartment_manager`, `application_manager`, `support`, each listing its operations.
+- **The invitation of an operator**: `IInvitations.InviteOperatorAsync`, an act `operator_invitation` a second person
+  validates before the link exists; `CollectOperatorLinkAsync` for a link handed over; `ListOperatorsAsync`. Routes under
+  `registry/operators/invitations`.
+- **`IRightsProjection.ProjectAllAsync()`**: the rights of everyone, handed to the sink once more, for an Access that starts
+  empty, was restored, or was emptied by its own update.
+- **`GET registry/applications`**, and what an act would do in `GET registry/validations`: the definition of the role, the
+  address and the roles of the operator invited.
 
 ### Changed
 
+- **A role holds permissions**, `Permission` of Primitives, `invoicing:invoices.read`: `Role.Permissions`,
+  `RoleDefinition.Permissions`, `PermissionGrant` in place of `OperationGrant`. `CatalogEntry`, `Role` and the summaries of the
+  routes carry the application.
+- **Over HTTP**, the operations of a role are objects, `[{ "application": …, "operation": … }]`, in the answers and in the
+  bodies of `POST roles` and `PUT roles/{role}`. The catalogue answers `application`.
+- **A declared role no longer declared is released**, `declared` false: it keeps its operations and its holders, and may be
+  deleted. It stayed declared for ever, and could not be.
+- **Hardening an operation projects its holders again at once**: the second factor was asked of them at the next change of
+  their rights only.
+- **The schema**: the table `applications`; `application`, a column of `operations`, `role_operations` and `roles`; an invitation
+  without a compartment, and who validated it; the acts `operator_invitation`. Script `0003_reg.sql`, on both engines.
+- `Invitation.Compartment`, `InvitationMessage.Compartment`, `InvitationMessage.CompartmentName` and
+  `InvitationAcceptedEvent.Compartment` may be null: the invitation of an operator has none. An `IInvitationSender` writes
+  another message then.
 - **The example host revokes on `UserSecurityStampRenewed`** of `Stellaegis.Identity` 9.2.0, rather than on
   `UserPasswordChanged`: published at every renewal of the stamp, it covers the password, the address and the second
   factor, and cuts the access tokens already issued at once.
-- **`Stellaegis.Primitives` 6.1.0 and `Stellaegis.Identity` 9.2.0**, which the next version of this package
-  depends on; the example host on `Stellaegis.Issuer` 5.5.0. Nothing changes in this package's code. With them, the
+- **`Stellaegis.Primitives` 6.2.0 and `Stellaegis.Identity` 9.2.0**, which this version depends on. With them, the
   example host refuses a refresh once the security stamp of the account changed — a password, an address, a second
   factor —, without waiting for an event: replayed on the example, the subscription to the password cut, the former
   refresh token is refused and the former access token lives to its expiration; a refresh token issued before is
   refused once, and the application goes back through the authorization without a page.
 - **The example host on `Stellaegis.Issuer` 5.6.0**, on OpenIddict 7.10.1, whose security fixes it takes, and with
   it `Microsoft.Bcl.Cryptography` 10.0.16 in place of the vulnerable 10.0.2 (GHSA-jhxf-6qff-p2jg). **Npgsql 10.0.4**,
-  which that version asks for: the next version of this package depends on it.
+  which that version asks for: this version depends on it.
+
+### Removed
+
+- `ICatalog.RecordAsync` and `IRoles.DeclareAsync`: `IApplications.InstallAsync` does both, for one application.
+  `RoleDeclaration.Definition`.
+
+### Fixed
+
+- **The options of the invitations are read from the configuration.** `Stellaegis:Registry:Invitations`, documented since
+  they exist, was bound by neither adapter: `HandDelivery`, `Lifetime` and `Retention` kept their defaults unless set in code.
+  They are validated at startup too.
+- **The example host revokes a person's tokens when their password changes**, as it does when their account is
+  blocked. It subscribed to `UserBlocked` alone: a refresh token obtained with a stolen password kept issuing tokens
+  after the reset. A host composed like the example adds the same subscription to its bus; the CHANGELOG of
+  `Stellaegis.Issuer`, 5.4.3, gives it.
+
+### Updating from 7.1.2
+
+1. **Take `Stellaegis.Access` 7.0.0 with it**, and name your application, a lowercase code of 3 to 63 letters and digits.
+2. **Mark the routes**: `.OfApplication(BaseApplication.Code)` on the groups of the base, those of this package included,
+   `.OfApplication("invoicing")` on yours; `.RequireAuthorizationPerPermission()` in place of
+   `.RequireAuthorizationPerOperation(operation => operation.ToString())`. In the rights sink, `PermissionGrant` and its `Permission`.
+3. **Replace `RecordAsync` and `DeclareAsync` by two manifests**: `BaseApplication.Manifest(version, modules)` with the modules
+   of the base only, then yours with your modules and your roles. A role of an application assigns its own roles, by name:
+   a selector — every business role — belongs to the roles of the base and to those made by hand.
+   ⚠ A `super_admin` of 7.x declared over "every operation of the catalogue" held `grants.write`, which writes rights into
+   Access past the registry. The one of the manifest does not. It holds no operation of your application either: give
+   whoever needs them a platform role of your application.
+4. **Install, the hosts stopped**: the schemas, the manifest of the base, yours, then `ProjectAllAsync()` — Access 7.0.0
+   starts without a right. The script gives what is there to `stellaegis`, and nobody loses anything by it; the manifest of
+   the base then takes away what is not the base's:
+   - your operations leave it, and the roles that held them, those made by hand included: give those their operations
+     again, under your application;
+   - the roles your application declared are released, emptied of your operations. Your manifest records them as
+     `invoicing_clerk`: assign them to the holders of `clerk`, then delete it.
+5. **Update what reads the routes**: the operations of a role are objects.
 
 ## [7.1.2] — 2026-11-16
 

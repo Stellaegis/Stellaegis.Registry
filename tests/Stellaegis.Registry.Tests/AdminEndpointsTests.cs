@@ -39,9 +39,11 @@ public sealed class AdminEndpointsTests
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
         var act = (await response.Content.ReadFromJsonAsync<PendingActSummary>(Ct))!;
         using var scope = app.Services.CreateScope();
-        var validated = await scope.ServiceProvider.GetRequiredService<IValidations>().ValidateAsync(act.ActId, Actor.Parse(@"system:SATURN-fred"), ValidationChannel.Console, Ct);
+        var validated = await scope.ServiceProvider.GetRequiredService<IValidations>().ValidateAsync(act.ActId, Actor.Parse("system:console"), ValidationChannel.Console, Ct);
         Assert.True(validated.IsSuccess, validated.Error?.ToString());
     }
+
+    private static PermissionBody Body(Operation operation) => new(BaseApplication.Code, operation.Identity);
 
     private static void MapPerOperation(WebApplication app)
         => app.MapGroup("/api/admin").MapRegistryAdminEndpoints().RequireAuthorizationPerOperation(operation => operation.ToString());
@@ -123,7 +125,7 @@ public sealed class AdminEndpointsTests
         var client = app.ClientAs("operator", Everything);
 
         var catalog = await client.GetFromJsonAsync<CatalogEntrySummary[]>("/api/admin/registry/catalog", Ct);
-        Assert.Contains(catalog!, entry => entry.Operation == ItemsRead.Identity && entry.Kind == "read" && entry.Module == "inventory");
+        Assert.Contains(catalog!, entry => entry.Operation == ItemsRead.Identity && entry.Kind == "read" && entry.Module == "inventory" && entry.Application == BaseApplication.Code);
         var inventory = await client.GetFromJsonAsync<CatalogEntrySummary[]>("/api/admin/registry/catalog/inventory", Ct);
         Assert.Equal(3, inventory!.Length);
         Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/api/admin/registry/catalog/Not-A-Module", Ct)).StatusCode);
@@ -135,20 +137,20 @@ public sealed class AdminEndpointsTests
         Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync("/api/admin/registry/roles?scope=nowhere", Ct)).StatusCode);
 
         // The definition of a role is an act to validate: the route answers it waits, the console validates it.
-        await ValidatedAsync(app, await client.PostAsJsonAsync("/api/admin/registry/roles", new CreateRoleRequest("picker", "compartment", "business", "Picker", [ItemsRead.Identity, ItemsWrite.Identity]), Ct));
+        await ValidatedAsync(app, await client.PostAsJsonAsync("/api/admin/registry/roles", new CreateRoleRequest("picker", "compartment", "business", "Picker", [Body(ItemsRead), Body(ItemsWrite)]), Ct));
         var picker = (await client.GetFromJsonAsync<RoleSummary>("/api/admin/registry/roles/picker", Ct))!;
         Assert.False(picker.Declared);
         Assert.Equal("compartment", picker.Scope);
 
-        var unknownOperation = await client.PostAsJsonAsync("/api/admin/registry/roles", new CreateRoleRequest("ghost", "compartment", "business", "Ghost", ["ghosts.haunt"]), Ct);
+        var unknownOperation = await client.PostAsJsonAsync("/api/admin/registry/roles", new CreateRoleRequest("ghost", "compartment", "business", "Ghost", [new PermissionBody(BaseApplication.Code, "ghosts.haunt")]), Ct);
         Assert.Equal(HttpStatusCode.BadRequest, unknownOperation.StatusCode);
         Assert.Equal(RegistryErrors.UnknownOperationCode, await unknownOperation.CodeOfAsync(Ct));
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/admin/registry/roles", new CreateRoleRequest("Bad-Name", "compartment", "business", "Bad", []), Ct)).StatusCode);
 
-        await ValidatedAsync(app, await client.PutAsJsonAsync("/api/admin/registry/roles/picker", new UpdateRoleRequest("business", "Picker", [ItemsRead.Identity]), Ct));
-        var renamed = await client.PutAsJsonAsync("/api/admin/registry/roles/picker", new UpdateRoleRequest("business", "Order picker", [ItemsRead.Identity]), Ct);
+        await ValidatedAsync(app, await client.PutAsJsonAsync("/api/admin/registry/roles/picker", new UpdateRoleRequest("business", "Picker", [Body(ItemsRead)]), Ct));
+        var renamed = await client.PutAsJsonAsync("/api/admin/registry/roles/picker", new UpdateRoleRequest("business", "Order picker", [Body(ItemsRead)]), Ct);
         Assert.Equal(HttpStatusCode.OK, renamed.StatusCode);                                   // a display name gives nothing: at once
-        Assert.Equal([ItemsRead.Identity], (await client.GetFromJsonAsync<RoleSummary>("/api/admin/registry/roles/picker", Ct))!.Operations);
+        Assert.Equal([Body(ItemsRead)], (await client.GetFromJsonAsync<RoleSummary>("/api/admin/registry/roles/picker", Ct))!.Operations);
 
         // The category and the assignable list go through the routes.
         await ValidatedAsync(app, await client.PostAsJsonAsync("/api/admin/registry/roles",
@@ -195,7 +197,7 @@ public sealed class AdminEndpointsTests
         var grants = sink.Last(RightsSinkCallKind.ReplaceUserGrants)!;
         Assert.Equal(Jane, grants.Subject);
         Assert.Equal(Acme, grants.Compartment);
-        Assert.Equal([InvoicesIssue.Identity, InvoicesRead.Identity], grants.Values.Order());
+        Assert.Equal(Base("invoices.issue", "invoices.read"), grants.Values.Order());
 
         var members = await client.GetFromJsonAsync<MemberSummary[]>("/api/admin/registry/memberships/compartments/acme", Ct);
         var jane = Assert.Single(members!);
@@ -220,7 +222,7 @@ public sealed class AdminEndpointsTests
         var waiting = await client.PutAsync($"/api/admin/registry/operators/{Jane}/roles/super_admin", null, Ct);
         Assert.Empty((await client.GetFromJsonAsync<OperatorSummary>($"/api/admin/registry/operators/{Jane}", Ct))!.Roles);
         await ValidatedAsync(app, waiting);
-        Assert.Equal([RegistryOperations.CompartmentsCreate.Identity, ItemsPurge.Identity], sink.Last(RightsSinkCallKind.ReplaceAdminGrants)!.Values.Order());
+        Assert.Equal(Base("compartments.create", "items.purge"), sink.Last(RightsSinkCallKind.ReplaceAdminGrants)!.Values.Order());
         var operators = await client.GetFromJsonAsync<OperatorSummary[]>("/api/admin/registry/operators", Ct);
         Assert.Equal(["super_admin"], operators!.Single(entry => entry.Subject == Jane).Roles);
         Assert.Equal(["super_admin"], (await client.GetFromJsonAsync<OperatorSummary>($"/api/admin/registry/operators/{Jane}", Ct))!.Roles);
@@ -372,13 +374,13 @@ public sealed class AdminEndpointsTests
         {
             var services = scope.ServiceProvider;
             Assert.True((await services.GetRequiredService<IRoles>().CreateAsync("validator", RoleScope.Platform, new RoleDefinition(RoleCategory.Administration, "Validator",
-                [RegistryOperations.ValidationsDecide.Identity], AssignableRoles.Every(CompartmentRoleSelector.All, allPlatform: true)), By, Ct)).IsSuccess);
+                [On(RegistryOperations.ValidationsDecide)], AssignableRoles.Every(CompartmentRoleSelector.All, allPlatform: true)), By, Ct)).IsSuccess);
             Assert.True((await services.GetRequiredService<IOperators>().AssignAsync(John, "super_admin", By, Ct)).IsSuccess);
             Assert.True((await services.GetRequiredService<IOperators>().AssignAsync(Jane, "validator", By, Ct)).IsSuccess);
         }
         var john = app.ClientAs(John, Everything);
 
-        var created = await john.PostAsJsonAsync("/api/admin/registry/roles", new CreateRoleRequest("clerk", "compartment", "business", "Clerk", [ItemsRead.Identity]), Ct);
+        var created = await john.PostAsJsonAsync("/api/admin/registry/roles", new CreateRoleRequest("clerk", "compartment", "business", "Clerk", [Body(ItemsRead)]), Ct);
         Assert.Equal(HttpStatusCode.Accepted, created.StatusCode);
         var act = (await created.Content.ReadFromJsonAsync<PendingActSummary>(Ct))!;
         Assert.Equal(("role_definition", "clerk", John), (act.Kind, act.Role, act.ProposedBy));
@@ -393,5 +395,97 @@ public sealed class AdminEndpointsTests
         var rescue = await john.PutAsync($"/api/admin/registry/compartments/globex/owner/rescue/{John}", null, Ct);
         Assert.Equal(RegistryErrors.OwnRolesCode, await rescue.CodeOfAsync(Ct));
         Assert.Equal(HttpStatusCode.Forbidden, (await app.ClientAs(Jane, Reads).PutAsync($"/api/admin/registry/compartments/globex/owner/rescue/{John}", null, Ct)).StatusCode);
+    }
+
+    [Fact]
+    public async Task The_applications_are_listed_and_every_right_says_its_application()
+    {
+        await using var app = await StartAsync(MapPerOperation);
+        using (var scope = app.Services.CreateScope())
+            Assert.True((await scope.ServiceProvider.GetRequiredService<IApplications>().InstallAsync(ApplicationManifest.Of("shop", "Shop", "2.1.0", [Inventory]) with { Roles = [Reader with { Operations = [ItemsRead] }] }, By, cancellationToken: Ct)).IsSuccess);
+        var client = app.ClientAs("operator", Everything);
+
+        var applications = await client.GetFromJsonAsync<ApplicationSummary[]>("/api/admin/registry/applications", Ct);
+        Assert.Equal([("shop", "2.1.0"), ("stellaegis", "1.0.0")], applications!.Select(application => (application.Application, application.Version)));
+        Assert.Equal("Shop", applications![0].Names["en"]);
+        Assert.Equal(HttpStatusCode.Forbidden, (await app.ClientAs("operator", RegistryOperations.RolesRead.ToString()).GetAsync("/api/admin/registry/applications", Ct)).StatusCode);
+
+        var catalog = await client.GetFromJsonAsync<CatalogEntrySummary[]>("/api/admin/registry/catalog", Ct);
+        Assert.Equal(["shop", "stellaegis"], catalog!.Where(entry => entry.Operation == "items.read").Select(entry => entry.Application));
+        var reader = (await client.GetFromJsonAsync<RoleSummary>("/api/admin/registry/roles/shop_reader", Ct))!;
+        Assert.Equal(("shop", new PermissionBody("shop", "items.read")), (reader.Application, Assert.Single(reader.Operations)));
+
+        // A role made by hand may hold operations of several applications; each is named with its own.
+        PermissionBody[] both = [new("shop", "items.read"), Body(ItemsRead)];
+        await ValidatedAsync(app, await client.PostAsJsonAsync("/api/admin/registry/roles", new CreateRoleRequest("picker", "compartment", "business", "Picker", both), Ct));
+        Assert.Equal(both, (await client.GetFromJsonAsync<RoleSummary>("/api/admin/registry/roles/picker", Ct))!.Operations);
+        foreach (var (wrong, code) in new[]
+        {
+            (new PermissionBody("depot", "items.read"), RegistryErrors.UnknownOperationCode), (new PermissionBody("shop", "invoices.read"), RegistryErrors.UnknownOperationCode),
+            (new PermissionBody("Shop", "items.read"), "Registry.Invalid"), (new PermissionBody("shop", "items"), "Registry.Invalid"), (new PermissionBody(null!, null!), "Registry.Invalid"),
+        })
+        {
+            var refused = await client.PostAsJsonAsync("/api/admin/registry/roles", new CreateRoleRequest("ghost", "compartment", "business", "Ghost", [wrong]), Ct);
+            Assert.Equal((HttpStatusCode.BadRequest, code), (refused.StatusCode, await refused.CodeOfAsync(Ct)));
+        }
+    }
+
+    [Fact]
+    public async Task An_operator_is_invited_through_the_routes_the_link_collected_once_the_act_is_validated()
+    {
+        const string invitations = "/api/admin/registry/operators/invitations";
+        await using var app = await StartAsync(app =>
+        {
+            MapPerOperation(app);
+            app.MapGroup("/api/admin").MapRegistryInvitationEndpoints().RequireAuthorizationPerOperation(operation => operation.ToString());
+        }, configure: builder => builder.Services.Configure<RegistryOptions>(options => options.Invitations.HandDelivery = true), install: false);
+        using (var scope = app.Services.CreateScope())
+        {
+            var services = scope.ServiceProvider;
+            Assert.True((await services.GetRequiredService<IApplications>().InstallAsync(BaseApplication.Manifest("8.0.0", [RegistryModule.Declaration]), By, cancellationToken: Ct)).IsSuccess);
+            foreach (var (subject, email, role) in new[] { (John, "john@acme.test", PlatformRoles.SuperAdmin), (Jane, "jane@acme.test", PlatformRoles.SecurityManager) })
+            {
+                Assert.True((await services.GetRequiredService<IUserDirectory>().RecordAsync(subject, email, email, By, Ct)).IsSuccess);
+                Assert.True((await services.GetRequiredService<IOperators>().AssignAsync(subject, role, By, Ct)).IsSuccess);
+            }
+        }
+        var john = app.ClientAs(John, Everything);
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await john.PostAsJsonAsync(invitations, new InviteOperatorRequest("nina@acme.test", [], "hand"), Ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await app.ClientAs(John, Reads).PostAsJsonAsync(invitations, new InviteOperatorRequest("nina@acme.test", ["support"], "hand"), Ct)).StatusCode);
+        var proposed = await john.PostAsJsonAsync(invitations, new InviteOperatorRequest("nina@acme.test", ["support"], "hand"), Ct);
+        Assert.Equal(HttpStatusCode.Accepted, proposed.StatusCode);
+        var act = (await proposed.Content.ReadFromJsonAsync<PendingActSummary>(Ct))!;
+        Assert.Equal(("operator_invitation", "nina@acme.test", "hand"), (act.Kind, act.Invitation!.Email, act.Invitation.Delivery));
+
+        var early = await john.PostAsync($"{invitations}/{act.ActId}/link", null, Ct);
+        Assert.Equal((HttpStatusCode.PreconditionFailed, RegistryErrors.ActNotValidatedCode), (early.StatusCode, await early.CodeOfAsync(Ct)));
+        Assert.Equal(HttpStatusCode.NoContent, (await app.ClientAs(Jane, Everything).PostAsync($"/api/admin/registry/validations/{act.ActId}/validate", null, Ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await app.ClientAs(Jane, Everything).PostAsync($"{invitations}/{act.ActId}/link", null, Ct)).StatusCode);
+        var collected = await john.PostAsync($"{invitations}/{act.ActId}/link", null, Ct);
+        Assert.Equal(HttpStatusCode.OK, collected.StatusCode);
+        var issued = (await collected.Content.ReadFromJsonAsync<InvitationIssued>(Ct))!;
+        Assert.False(string.IsNullOrEmpty(issued.Token));
+        Assert.Equal((null, Jane), (issued.Invitation.Compartment, issued.Invitation.ValidatedBy));
+        Assert.Equal(HttpStatusCode.PreconditionFailed, (await john.PostAsync($"{invitations}/{act.ActId}/link", null, Ct)).StatusCode);
+
+        var listed = Assert.Single((await john.GetFromJsonAsync<InvitationSummary[]>(invitations, Ct))!);
+        Assert.Equal(issued.Invitation.InvitationId, listed.InvitationId);
+        Assert.NotNull((await john.GetFromJsonAsync<PendingActSummary[]>("/api/admin/registry/validations", Ct))!.Single().ConsumedAt);
+        Assert.Equal(HttpStatusCode.NoContent, (await john.DeleteAsync($"{invitations}/{listed.InvitationId}", Ct)).StatusCode);
+        Assert.NotNull((await john.GetFromJsonAsync<InvitationSummary[]>(invitations, Ct))!.Single().RevokedAt);
+    }
+
+    [Fact]
+    public async Task What_a_role_would_hold_is_shown_to_whoever_validates_it()
+    {
+        await using var app = await StartAsync(MapPerOperation);
+        var client = app.ClientAs("operator", Everything);
+
+        Assert.Equal(HttpStatusCode.Accepted, (await client.PostAsJsonAsync("/api/admin/registry/roles", new CreateRoleRequest("picker", "compartment", "business", "Picker", [Body(ItemsRead)]), Ct)).StatusCode);
+
+        var definition = (await client.GetFromJsonAsync<PendingActSummary[]>("/api/admin/registry/validations", Ct))!.Single().Definition!;
+        Assert.Equal("Picker", definition.DisplayName);
+        Assert.Equal([Body(ItemsRead)], definition.Operations);
     }
 }

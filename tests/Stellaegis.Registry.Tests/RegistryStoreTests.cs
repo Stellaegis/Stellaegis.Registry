@@ -86,6 +86,8 @@ public abstract class RegistryStoreTests(IRegistryDatabaseFixture database) : IA
 
     private ICatalogStore Catalog => Host.Services.GetRequiredService<ICatalogStore>();
 
+    private IApplicationStore Applications => Host.Services.GetRequiredService<IApplicationStore>();
+
     private IRoleStore Roles => Host.Services.GetRequiredService<IRoleStore>();
 
     private IMembershipStore Memberships => Host.Services.GetRequiredService<IMembershipStore>();
@@ -115,11 +117,16 @@ public abstract class RegistryStoreTests(IRegistryDatabaseFixture database) : IA
     /// <summary>The trace of the grants the tests seed.</summary>
     private static readonly Stamp Granted = new(Now, By);
 
+    /// <summary>The base, which every operation and every declared role of these tests belongs to.</summary>
+    private Task SeedBaseAsync()
+        => Applications.SaveAsync(new ApplicationRecord(BaseApplication.Code, new Dictionary<string, string> { ["en"] = "Stellaegis" }, "1.0.0", Seeded), Ct);
+
     private async Task SeedAsync()
     {
-        await Catalog.SaveAsync([new CatalogEntry("inventory", "items.read", OperationKind.Read), new CatalogEntry("inventory", "items.write", OperationKind.Write), new CatalogEntry("billing", "invoices.read", OperationKind.Read)], Ct);
-        await Roles.SaveAsync(new Role("reader", RoleScope.Compartment, RoleCategory.Business, "Reader", Declared: true, ["items.read", "invoices.read"], AssignableRoles.None, Seeded), Ct);
-        await Roles.SaveAsync(new Role("ops", RoleScope.Platform, RoleCategory.Administration, "Operations", Declared: false, ["items.write"], AssignableRoles.None, Seeded), Ct);
+        await SeedBaseAsync();
+        await Catalog.SaveAsync([new CatalogEntry(BaseApplication.Code, "inventory", "items.read", OperationKind.Read), new CatalogEntry(BaseApplication.Code, "inventory", "items.write", OperationKind.Write), new CatalogEntry(BaseApplication.Code, "billing", "invoices.read", OperationKind.Read)], Ct);
+        await Roles.SaveAsync(new Role("reader", RoleScope.Compartment, RoleCategory.Business, "Reader", Declared: true, [On("items.read"), On("invoices.read")], AssignableRoles.None, Seeded, BaseApplication.Code), Ct);
+        await Roles.SaveAsync(new Role("ops", RoleScope.Platform, RoleCategory.Administration, "Operations", Declared: false, [On("items.write")], AssignableRoles.None, Seeded), Ct);
         await Compartments.SaveAsync(new CompartmentRecord(Acme, "Acme SA", CompartmentStatus.Active, Seeded), Ct);
         await Compartments.SaveAsync(new CompartmentRecord(Globex, "Globex", CompartmentStatus.Active, Seeded), Ct);
         await Users.SaveAsync(new UserRecord(Jane, "jane@acme.test", "Jane Admin", UserStatus.Active, Seeded), Ct);
@@ -131,11 +138,11 @@ public abstract class RegistryStoreTests(IRegistryDatabaseFixture database) : IA
     {
         await SeedAsync();
 
-        Assert.Equal(["ops"], await Catalog.RetireAsync(["items.write"], Ct));
+        Assert.Equal(["ops"], await Catalog.RetireAsync([On("items.write")], Ct));
 
         Assert.DoesNotContain(await Catalog.ListAsync(Ct), entry => entry.Operation == "items.write");
-        Assert.Empty((await Roles.GetAsync("ops", Ct))!.Operations);
-        Assert.Equal(["invoices.read", "items.read"], (await Roles.GetAsync("reader", Ct))!.Operations.Order());
+        Assert.Empty((await Roles.GetAsync("ops", Ct))!.Operations());
+        Assert.Equal(["invoices.read", "items.read"], (await Roles.GetAsync("reader", Ct))!.Operations());
         Assert.Empty(await Catalog.RetireAsync([], Ct));
     }
 
@@ -196,18 +203,18 @@ public abstract class RegistryStoreTests(IRegistryDatabaseFixture database) : IA
         await SeedAsync();
 
         var changed = Seeded.ModifiedBy(Actor.Parse("3f2504e04f8941d39a0c0305e82c3301"), Now.AddHours(1));
-        await Roles.SaveAsync(new Role("reader", RoleScope.Compartment, RoleCategory.Business, "Reader of items", Declared: true, ["items.read", "items.read"], AssignableRoles.None, changed), Ct);
+        await Roles.SaveAsync(new Role("reader", RoleScope.Compartment, RoleCategory.Business, "Reader of items", Declared: true, [On("items.read"), On("items.read")], AssignableRoles.None, changed, BaseApplication.Code), Ct);
         var role = (await Roles.GetAsync("reader", Ct))!;
         Assert.Equal("Reader of items", role.DisplayName);
-        Assert.Equal(["items.read"], role.Operations);
+        Assert.Equal(["items.read"], role.Operations());
         Assert.Equal(changed, role.Audit);   // the creation kept, the change recorded, both with their actor
 
         // An operation out of the catalogue fails the save, and the previous operations stay in place.
-        await AssertRefusedAsync(() => Roles.SaveAsync(role with { Operations = ["items.read", "items.ship"] }, Ct), Refusal.MissingKey);
-        Assert.Equal(["items.read"], (await Roles.GetAsync("reader", Ct))!.Operations);
+        await AssertRefusedAsync(() => Roles.SaveAsync(role with { Permissions = [On("items.read"), On("items.ship")] }, Ct), Refusal.MissingKey);
+        Assert.Equal(["items.read"], (await Roles.GetAsync("reader", Ct))!.Operations());
 
-        await Roles.SaveAsync(role with { Operations = [] }, Ct);
-        Assert.Empty((await Roles.GetAsync("reader", Ct))!.Operations);
+        await Roles.SaveAsync(role with { Permissions = [] }, Ct);
+        Assert.Empty((await Roles.GetAsync("reader", Ct))!.Operations());
     }
 
     [Fact]
@@ -217,7 +224,7 @@ public abstract class RegistryStoreTests(IRegistryDatabaseFixture database) : IA
 
         var all = await Roles.ListAsync(null, Ct);
         Assert.Equal(["ops", "reader"], all.Select(r => r.Name));
-        Assert.Equal(["invoices.read", "items.read"], all.Single(r => r.Name == "reader").Operations);
+        Assert.Equal(["invoices.read", "items.read"], all.Single(r => r.Name == "reader").Operations());
         Assert.True(all.Single(r => r.Name == "reader").Declared);
         Assert.Equal(["ops"], (await Roles.ListAsync(RoleScope.Platform, Ct)).Select(r => r.Name));
         Assert.Null(await Roles.GetAsync("nobody", Ct));
@@ -230,7 +237,7 @@ public abstract class RegistryStoreTests(IRegistryDatabaseFixture database) : IA
     {
         await SeedAsync();
 
-        await Catalog.SaveAsync([new CatalogEntry("inventory", "items.read", OperationKind.Write), new CatalogEntry("inventory", "items.purge", OperationKind.Delete)], Ct);
+        await Catalog.SaveAsync([new CatalogEntry(BaseApplication.Code, "inventory", "items.read", OperationKind.Write), new CatalogEntry(BaseApplication.Code, "inventory", "items.purge", OperationKind.Delete)], Ct);
 
         var entries = await Catalog.ListAsync(Ct);
         Assert.Equal(["invoices.read", "items.purge", "items.read", "items.write"], entries.Select(e => e.Operation));
@@ -247,7 +254,7 @@ public abstract class RegistryStoreTests(IRegistryDatabaseFixture database) : IA
     public async Task The_holders_of_a_role_are_read_with_every_role_they_hold()
     {
         await SeedAsync();
-        await Roles.SaveAsync(new Role("accountant", RoleScope.Compartment, RoleCategory.Business, "Accountant", Declared: false, ["invoices.read"], AssignableRoles.None, Seeded), Ct);
+        await Roles.SaveAsync(new Role("accountant", RoleScope.Compartment, RoleCategory.Business, "Accountant", Declared: false, [On("invoices.read")], AssignableRoles.None, Seeded), Ct);
         await Memberships.AddAsync(Jane, Acme, Granted, Ct);
         await Memberships.AddAsync(Jane, Globex, Granted, Ct);
         await Memberships.AddAsync(John, Globex, Granted, Ct);
@@ -277,7 +284,7 @@ public abstract class RegistryStoreTests(IRegistryDatabaseFixture database) : IA
     public async Task The_operators_are_read_by_role_and_as_a_whole()
     {
         await SeedAsync();
-        await Roles.SaveAsync(new Role("super_admin", RoleScope.Platform, RoleCategory.Administration, "Platform administrator", Declared: true, ["items.read", "items.write"], AssignableRoles.None, Seeded), Ct);
+        await Roles.SaveAsync(new Role("super_admin", RoleScope.Platform, RoleCategory.Administration, "Platform administrator", Declared: true, [On("items.read"), On("items.write")], AssignableRoles.None, Seeded, BaseApplication.Code), Ct);
         await Operators.AssignAsync(Jane, "super_admin", Granted, Ct);
         await Operators.AssignAsync(Jane, "ops", Granted, Ct);
         await Operators.AssignAsync(John, "ops", Granted, Ct);
@@ -324,8 +331,8 @@ public abstract class RegistryStoreTests(IRegistryDatabaseFixture database) : IA
     public async Task A_role_keeps_its_category_and_its_assignable_roles_and_a_role_named_there_is_not_deleted()
     {
         await SeedAsync();
-        await Roles.SaveAsync(new Role("clerk", RoleScope.Compartment, RoleCategory.Business, "Clerk", Declared: false, ["items.read"], AssignableRoles.None, Seeded), Ct);
-        var manager = new Role("manager", RoleScope.Compartment, RoleCategory.Administration, "Manager", Declared: false, ["items.read", "items.write"],
+        await Roles.SaveAsync(new Role("clerk", RoleScope.Compartment, RoleCategory.Business, "Clerk", Declared: false, [On("items.read")], AssignableRoles.None, Seeded), Ct);
+        var manager = new Role("manager", RoleScope.Compartment, RoleCategory.Administration, "Manager", Declared: false, [On("items.read"), On("items.write")],
             new AssignableRoles(CompartmentRoleSelector.Business, false, ["manager", "clerk"]), Seeded);
         await Roles.SaveAsync(manager, Ct);
 
@@ -334,7 +341,7 @@ public abstract class RegistryStoreTests(IRegistryDatabaseFixture database) : IA
         Assert.Equal(CompartmentRoleSelector.Business, read.Assignable.Compartment);
         Assert.False(read.Assignable.AllPlatform);
         Assert.Equal(["clerk", "manager"], read.Assignable.Roles.Order());
-        Assert.Equal(["items.read", "items.write"], read.Operations.Order());   // the operations and the list do not multiply each other
+        Assert.Equal(["items.read", "items.write"], read.Operations());   // the operations and the list do not multiply each other
 
         // A role named in a list is not deleted; the list goes with its role.
         await AssertRefusedAsync(() => Roles.DeleteAsync("clerk", Ct), Refusal.MissingKey);
@@ -418,13 +425,13 @@ public abstract class RegistryStoreTests(IRegistryDatabaseFixture database) : IA
         await Acts.InsertAsync(act, Ct);
         Assert.Equal((PendingActKind.HandDelivery, Jane), ((await Acts.GetAsync(act.ActId, Ct))!.Kind, (await Acts.GetAsync(act.ActId, Ct))!.Subject));
 
-        Assert.False(await Acts.TryConsumeAsync(act.ActId, Jane, By, Now.AddDays(1), Ct));   // not validated yet
+        Assert.False(await Acts.TryConsumeAsync(act.ActId, PendingActKind.HandDelivery, Jane, By, Now.AddDays(1), Ct));   // not validated yet
         Assert.True(await Acts.MarkValidatedAsync(act.ActId, new Stamp(Now, Actor.Parse("validator")), Ct));
-        Assert.False(await Acts.TryConsumeAsync(act.ActId, John, By, Now.AddDays(1), Ct));                     // another person
-        Assert.False(await Acts.TryConsumeAsync(act.ActId, Jane, Actor.Parse("other"), Now.AddDays(1), Ct));  // another author
-        Assert.False(await Acts.TryConsumeAsync(act.ActId, Jane, By, Now.AddDays(8), Ct));                     // lapsed
-        Assert.True(await Acts.TryConsumeAsync(act.ActId, Jane, By, Now.AddDays(1), Ct));
-        Assert.False(await Acts.TryConsumeAsync(act.ActId, Jane, By, Now.AddDays(1), Ct));                     // spent
+        Assert.False(await Acts.TryConsumeAsync(act.ActId, PendingActKind.HandDelivery, John, By, Now.AddDays(1), Ct));                     // another person
+        Assert.False(await Acts.TryConsumeAsync(act.ActId, PendingActKind.HandDelivery, Jane, Actor.Parse("other"), Now.AddDays(1), Ct));  // another author
+        Assert.False(await Acts.TryConsumeAsync(act.ActId, PendingActKind.HandDelivery, Jane, By, Now.AddDays(8), Ct));                     // lapsed
+        Assert.True(await Acts.TryConsumeAsync(act.ActId, PendingActKind.HandDelivery, Jane, By, Now.AddDays(1), Ct));
+        Assert.False(await Acts.TryConsumeAsync(act.ActId, PendingActKind.HandDelivery, Jane, By, Now.AddDays(1), Ct));                     // spent
         Assert.NotNull((await Acts.GetAsync(act.ActId, Ct))!.ConsumedAt);
     }
 
@@ -432,7 +439,7 @@ public abstract class RegistryStoreTests(IRegistryDatabaseFixture database) : IA
     public async Task An_act_waits_with_its_definition_and_closes_once_and_a_rescue_seats_another_owner_at_once()
     {
         await SeedAsync();
-        var definition = new RoleDefinition(RoleCategory.Administration, "Manager", ["items.read"], new AssignableRoles(CompartmentRoleSelector.Business, false, ["reader"]));
+        var definition = new RoleDefinition(RoleCategory.Administration, "Manager", [On("items.read")], new AssignableRoles(CompartmentRoleSelector.Business, false, ["reader"]));
         var act = new PendingAct(Guid.NewGuid(), PendingActKind.RoleDefinition, null, "manager", null, RoleScope.Compartment, definition, Granted, Now.AddDays(7));
         await Acts.InsertAsync(act, Ct);
 
@@ -464,11 +471,12 @@ public abstract class RegistryStoreTests(IRegistryDatabaseFixture database) : IA
     [Fact]
     public async Task The_catalogue_keeps_what_a_module_declares_sensitive_and_what_the_installation_hardened()
     {
-        await Catalog.SaveAsync([new CatalogEntry("payroll", "payroll.pay", OperationKind.Write, DeclaredSecondFactor: true), new CatalogEntry("payroll", "payroll.read", OperationKind.Read)], Ct);
+        await SeedBaseAsync();
+        await Catalog.SaveAsync([new CatalogEntry(BaseApplication.Code, "payroll", "payroll.pay", OperationKind.Write, DeclaredSecondFactor: true), new CatalogEntry(BaseApplication.Code, "payroll", "payroll.read", OperationKind.Read)], Ct);
         // A list written out longer than the 4000 characters of a string parameter: its last operation is not cut.
-        string[] many = [.. Enumerable.Range(0, 300).Select(i => $"module{i:000}.operation_{i:000}"), "payroll.read"];
+        Permission[] many = [.. Enumerable.Range(0, 300).Select(i => On($"module{i:000}.operation_{i:000}")), On("payroll.read")];
         await Catalog.HardenAsync(many, Ct);
-        await Catalog.SaveAsync([new CatalogEntry("payroll", "payroll.read", OperationKind.Read)], Ct);   // a new recording unsets nothing
+        await Catalog.SaveAsync([new CatalogEntry(BaseApplication.Code, "payroll", "payroll.read", OperationKind.Read)], Ct);   // a new recording unsets nothing
 
         var entries = (await Catalog.ListAsync(Ct)).Where(entry => entry.Module == "payroll").ToDictionary(entry => entry.Operation);
         Assert.Equal((true, false, true), (entries["payroll.pay"].DeclaredSecondFactor, entries["payroll.pay"].HardenedSecondFactor, entries["payroll.pay"].RequiresSecondFactor));

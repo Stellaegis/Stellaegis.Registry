@@ -20,7 +20,19 @@ public enum PendingActKind
     /// changes nothing here: its author spends it once, for that person, through the accounts.
     /// </summary>
     HandDelivery,
+
+    /// <summary>
+    /// The invitation of an operator: platform roles given to an address. Validated before its link exists, so that
+    /// accepting it needs nobody else; validated, it is sent, or its author collects its link, once.
+    /// </summary>
+    OperatorInvitation,
 }
+
+/// <summary>The invitation of an operator, as it was proposed.</summary>
+/// <param name="Email">The address invited, lowercase.</param>
+/// <param name="Roles">The platform roles it gives.</param>
+/// <param name="Delivery">How its link reaches the person, once validated.</param>
+public sealed record OperatorInvitation(string Email, IReadOnlyCollection<string> Roles, InvitationDelivery Delivery);
 
 /// <summary>Where a validation comes from.</summary>
 public enum ValidationChannel
@@ -43,7 +55,7 @@ public enum ValidationChannel
 /// </summary>
 /// <param name="ActId">Its identity.</param>
 /// <param name="Kind">What it does.</param>
-/// <param name="Subject">The user it concerns: given the platform role, or seated as owner; <see langword="null"/> for a role definition.</param>
+/// <param name="Subject">The user it concerns: given the platform role, or seated as owner; <see langword="null"/> for a role definition and for an invitation.</param>
 /// <param name="Role">The platform role assigned, or the role defined; <see langword="null"/> for a rescue.</param>
 /// <param name="Compartment">The compartment rescued; <see langword="null"/> otherwise.</param>
 /// <param name="Scope">The scope of the role defined, for a creation or a change; <see langword="null"/> otherwise.</param>
@@ -52,10 +64,12 @@ public enum ValidationChannel
 /// <param name="ExpiresAt">When it lapses, unvalidated.</param>
 /// <param name="Validated">When and by whom it was validated, or <see langword="null"/>.</param>
 /// <param name="Rejected">When and by whom it was rejected or withdrawn, or <see langword="null"/>.</param>
-/// <param name="ConsumedAt">When a hand delivery validated was spent by its author, or <see langword="null"/>.</param>
+/// <param name="ConsumedAt">When its author spent it, validated — the reset link handed over, the link of an invitation collected —, or <see langword="null"/>.</param>
+/// <param name="Invitation">The invitation proposed; <see langword="null"/> but for the invitation of an operator.</param>
 public sealed record PendingAct(
     Guid ActId, PendingActKind Kind, string? Subject, string? Role, Compartment? Compartment, RoleScope? Scope, RoleDefinition? Definition,
-    Stamp Proposed, DateTimeOffset ExpiresAt, Stamp? Validated = null, Stamp? Rejected = null, DateTimeOffset? ConsumedAt = null)
+    Stamp Proposed, DateTimeOffset ExpiresAt, Stamp? Validated = null, Stamp? Rejected = null, DateTimeOffset? ConsumedAt = null,
+    OperatorInvitation? Invitation = null)
 {
     /// <summary>How long an act waits for its validation: seven days.</summary>
     public static readonly TimeSpan Lifetime = TimeSpan.FromDays(7);
@@ -87,23 +101,25 @@ public interface IPendingActStore
     Task<IReadOnlyList<PendingAct>> ListAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Spends a hand delivery validated, for <paramref name="subject"/> and the author <paramref name="proposedBy"/>,
-    /// before it lapses at <paramref name="now"/>: whether it did — the check and the spending are one, of two at once,
-    /// one passes.
+    /// Spends an act of <paramref name="kind"/> validated, for <paramref name="subject"/> — <see langword="null"/> when the
+    /// kind names nobody — and the author <paramref name="proposedBy"/>, before it lapses at <paramref name="now"/>:
+    /// whether it did — the check and the spending are one, of two at once, one passes.
     /// </summary>
-    Task<bool> TryConsumeAsync(Guid actId, string subject, Actor proposedBy, DateTimeOffset now, CancellationToken cancellationToken = default);
+    Task<bool> TryConsumeAsync(Guid actId, PendingActKind kind, string? subject, Actor proposedBy, DateTimeOffset now, CancellationToken cancellationToken = default);
 
     /// <summary>Closes the act as validated when it is still open; whether it was — of two validations at once, one passes.</summary>
     Task<bool> MarkValidatedAsync(Guid actId, Stamp validated, CancellationToken cancellationToken = default);
 
     /// <summary>Closes the act as rejected when it is still open; whether it was.</summary>
     Task<bool> MarkRejectedAsync(Guid actId, Stamp rejected, CancellationToken cancellationToken = default);
+
+    /// <summary>Deletes the invitations of operators that lapsed before <paramref name="before"/>, whatever became of them; how many. They hold an address.</summary>
+    Task<int> DeleteInvitationsBeforeAsync(DateTimeOffset before, CancellationToken cancellationToken = default);
 }
 
 /// <summary>
-/// The validation of the three sensitive acts — the assignment of a platform role, the definition of a role, the rescue
-/// of an ownership —, by a second channel. On screen, a person other than the author, holding <c>validations.decide</c>,
-/// whose lists cover the platform role validated, who does not hold the role redefined; never one's own act. At the
+/// The validation of the sensitive acts (<see cref="PendingActKind"/>) by a second channel. On screen, a person other
+/// than the author, holding <c>validations.decide</c>, whose lists cover the platform roles validated, who does not hold the role redefined; never one's own act. At the
 /// console, the <c>validate</c> verb of the host, which may validate any act, the only operator's included. Validating
 /// applies the act, checked again; the act keeps its author and its validator.
 /// </summary>
@@ -143,6 +159,7 @@ internal sealed class Validations(
     Roles roleService,
     Operators operatorService,
     Ownership ownership,
+    Invitations invitations,
     IEventPublisher publisher,
     TimeProvider time) : IValidations
 {
@@ -164,6 +181,7 @@ internal sealed class Validations(
             PendingActKind.PlatformRole => await operatorService.ApplyAsync(act.Subject!, act.Role!, act.Proposed.By, cancellationToken).ConfigureAwait(false),
             PendingActKind.RoleDefinition => await roleService.ApplyAsync(act.Role!, act.Scope!.Value, act.Definition!, act.Proposed.By, cancellationToken).ConfigureAwait(false),
             PendingActKind.OwnershipRescue => await ownership.ApplyRescueAsync(act.Compartment!, act.Subject!, act.Proposed.By, cancellationToken).ConfigureAwait(false),
+            PendingActKind.OperatorInvitation => await invitations.ApplyOperatorAsync(act, new Stamp(time.GetUtcNow(), actor), cancellationToken).ConfigureAwait(false),
             // Nothing to apply here: its author spends it, through the accounts.
             _ => await rules.ReachesAsync(act.Proposed.By, act.Subject!, cancellationToken).ConfigureAwait(false) is { } beyond
                 ? Result.Failure(beyond)
@@ -204,14 +222,14 @@ internal sealed class Validations(
             return Result.Failure<PendingAct>(RegistryErrors.UserNotFound(subject));
         if (await rules.ReachesAsync(actor, subject, cancellationToken).ConfigureAwait(false) is { } beyond)
             return Result.Failure<PendingAct>(beyond);
-        return await proposals.ProposeAsync(PendingActKind.HandDelivery, subject, role: null, compartment: null, scope: null, definition: null, actor, cancellationToken).ConfigureAwait(false);
+        return await proposals.ProposeAsync(new ProposedAct(PendingActKind.HandDelivery) { Subject = subject }, actor, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<bool> TryConsumeHandDeliveryAsync(Guid actId, string subject, Actor actor, CancellationToken cancellationToken = default)
     {
         Guard.NotNull(actor);
         return RegistryRules.IsSubject(subject)
-            && await store.TryConsumeAsync(actId, RegistryRules.NormalizeSubject(subject), actor, time.GetUtcNow(), cancellationToken).ConfigureAwait(false);
+            && await store.TryConsumeAsync(actId, PendingActKind.HandDelivery, RegistryRules.NormalizeSubject(subject), actor, time.GetUtcNow(), cancellationToken).ConfigureAwait(false);
     }
 
     private Result Open(PendingAct? act)
@@ -236,12 +254,15 @@ internal sealed class Validations(
             return RegistryErrors.NotValidator();
         var all = (await roles.ListAsync(cancellationToken: cancellationToken).ConfigureAwait(false)).ToDictionary(role => role.Name, StringComparer.Ordinal);
         var held = await operators.ListRolesAsync(validator, cancellationToken).ConfigureAwait(false);
-        if (!held.Any(name => all.TryGetValue(name, out var role) && role.Operations.Contains(RegistryOperations.ValidationsDecide.Identity, StringComparer.Ordinal)))
+        var decide = BaseApplication.Permission(RegistryOperations.ValidationsDecide);
+        if (!held.Any(name => all.TryGetValue(name, out var role) && role.Permissions.Contains(decide)))
             return RegistryErrors.NotValidator();
         switch (act.Kind)
         {
             case PendingActKind.PlatformRole:
                 return await rules.CheckAsync(actor, act.Subject!, compartment: null, [act.Role!], cancellationToken).ConfigureAwait(false);
+            case PendingActKind.OperatorInvitation:
+                return await rules.CoversAsync(actor, compartment: null, act.Invitation!.Roles, cancellationToken).ConfigureAwait(false);
             case PendingActKind.RoleDefinition when all.TryGetValue(act.Role!, out var defined):
                 return await roleService.HeldByAsync(defined, actor, cancellationToken).ConfigureAwait(false) ? RegistryErrors.RoleHeldByAuthor(defined.Name) : null;
             case PendingActKind.HandDelivery:
@@ -252,22 +273,38 @@ internal sealed class Validations(
     }
 }
 
+/// <summary>What an act proposed names, by its kind.</summary>
+internal sealed record ProposedAct(PendingActKind Kind)
+{
+    public string? Subject { get; init; }
+
+    public string? Role { get; init; }
+
+    public Compartment? Compartment { get; init; }
+
+    public RoleScope? Scope { get; init; }
+
+    public RoleDefinition? Definition { get; init; }
+
+    public OperatorInvitation? Invitation { get; init; }
+}
+
 /// <summary>Proposes the sensitive acts: one open act per target, waiting <see cref="PendingAct.Lifetime"/>.</summary>
 internal sealed class ActProposals(IPendingActStore store, IEventPublisher publisher, TimeProvider time)
 {
-    public async Task<Result<PendingAct>> ProposeAsync(
-        PendingActKind kind, string? subject, string? role, Compartment? compartment, RoleScope? scope, RoleDefinition? definition,
-        Actor actor, CancellationToken cancellationToken)
+    public async Task<Result<PendingAct>> ProposeAsync(ProposedAct proposed, Actor actor, CancellationToken cancellationToken)
     {
         var now = time.GetUtcNow();
         // One open act per target: a second proposal waits for the first to be validated, rejected or lapsed.
         var open = (await store.ListAsync(cancellationToken).ConfigureAwait(false)).FirstOrDefault(act =>
-            act.IsPendingAt(now) && act.Kind == kind && act.Subject == subject && act.Role == role && act.Compartment == compartment);
+            act.IsPendingAt(now) && act.Kind == proposed.Kind && act.Subject == proposed.Subject && act.Role == proposed.Role
+            && act.Compartment == proposed.Compartment && act.Invitation?.Email == proposed.Invitation?.Email);
         if (open is not null)
             return Result.Failure<PendingAct>(RegistryErrors.ActPending(open.ActId));
-        var act = new PendingAct(Guid.NewGuid(), kind, subject, role, compartment, scope, definition, new Stamp(now, actor), now + PendingAct.Lifetime);
+        var act = new PendingAct(Guid.NewGuid(), proposed.Kind, proposed.Subject, proposed.Role, proposed.Compartment, proposed.Scope, proposed.Definition,
+            new Stamp(now, actor), now + PendingAct.Lifetime, Invitation: proposed.Invitation);
         await store.InsertAsync(act, cancellationToken).ConfigureAwait(false);
-        await publisher.PublishAsync(new ActProposedEvent { OccurredAt = now, ActId = act.ActId, Kind = kind, By = actor }, cancellationToken).ConfigureAwait(false);
+        await publisher.PublishAsync(new ActProposedEvent { OccurredAt = now, ActId = act.ActId, Kind = act.Kind, By = actor }, cancellationToken).ConfigureAwait(false);
         return Result.Success(act);
     }
 }

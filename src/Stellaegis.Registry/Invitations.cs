@@ -17,15 +17,15 @@ public enum InvitationDelivery
 }
 
 /// <summary>
-/// An invitation: an assignment deferred. Its author gives roles of their assignable list, in a compartment, to an
-/// address, which take effect when the person accepts — everything checked again then. Only the hash of its token is
+/// An invitation: an assignment deferred. Its author gives roles of their assignable list, in a compartment or on the
+/// platform, to an address, which take effect when the person accepts — everything checked again then. Only the hash of its token is
 /// kept. Accepted, it stays as long as the account, part of its life; lapsed or revoked, it is purged.
 /// </summary>
 /// <param name="InvitationId">Its public identity, to list and revoke it by.</param>
 /// <param name="TokenHash">The SHA-256 of its token, in lowercase hexadecimal; the token is in the link only.</param>
-/// <param name="Compartment">The compartment it admits to.</param>
+/// <param name="Compartment">The compartment it admits to, or <see langword="null"/> for the platform: the invitation of an operator.</param>
 /// <param name="Email">The address invited, lowercase: the account that accepts it carries it, verified.</param>
-/// <param name="Roles">The compartment roles it gives.</param>
+/// <param name="Roles">The roles it gives, of the compartment or of the platform.</param>
 /// <param name="DesignatesOwner">Whether it seats the owner of a compartment that has none.</param>
 /// <param name="Delivery">How its link reached the person.</param>
 /// <param name="Issued">When and by whom it was issued: its author, who answers for the roles it gives.</param>
@@ -33,10 +33,14 @@ public enum InvitationDelivery
 /// <param name="AcceptedAt">When it was accepted, or <see langword="null"/>.</param>
 /// <param name="AcceptedBy">The subject of the account that accepted it, or <see langword="null"/>.</param>
 /// <param name="Revoked">When and by whom it was revoked, or <see langword="null"/>.</param>
+/// <param name="Validated">
+/// When and by whom the invitation of an operator was validated, before it was issued; <see langword="null"/> for the
+/// invitation to a compartment, and for one the installation issues.
+/// </param>
 public sealed record Invitation(
-    Guid InvitationId, string TokenHash, Compartment Compartment, string Email, IReadOnlyCollection<string> Roles,
+    Guid InvitationId, string TokenHash, Compartment? Compartment, string Email, IReadOnlyCollection<string> Roles,
     bool DesignatesOwner, InvitationDelivery Delivery, Stamp Issued, DateTimeOffset ExpiresAt,
-    DateTimeOffset? AcceptedAt = null, string? AcceptedBy = null, Stamp? Revoked = null)
+    DateTimeOffset? AcceptedAt = null, string? AcceptedBy = null, Stamp? Revoked = null, Stamp? Validated = null)
 {
     /// <summary>Whether it can still be accepted at <paramref name="now"/>: neither accepted, nor revoked, nor lapsed.</summary>
     public bool IsPendingAt(DateTimeOffset now) => AcceptedAt is null && Revoked is null && now < ExpiresAt;
@@ -58,9 +62,9 @@ public sealed record InvitationPreview(Guid InvitationId, string Email, Invitati
 /// <param name="Email">The address invited.</param>
 /// <param name="Token">The token of the link; the host writes the link to its acceptance page.</param>
 /// <param name="ExpiresAt">When the invitation lapses.</param>
-/// <param name="Compartment">The compartment it admits to.</param>
-/// <param name="CompartmentName">What people call the compartment.</param>
-public sealed record InvitationMessage(string Email, string Token, DateTimeOffset ExpiresAt, Compartment Compartment, string CompartmentName);
+/// <param name="Compartment">The compartment it admits to, or <see langword="null"/> for the platform.</param>
+/// <param name="CompartmentName">What people call the compartment, or <see langword="null"/> for the platform.</param>
+public sealed record InvitationMessage(string Email, string Token, DateTimeOffset ExpiresAt, Compartment? Compartment, string? CompartmentName);
 
 /// <summary>
 /// Sends the link of an invitation, the host's way — <c>IIdentityMailer</c>, a messaging module, or otherwise —, in
@@ -147,8 +151,8 @@ public interface IInvitationStore
     /// <summary>The invitation whose token has this hash, or <see langword="null"/>.</summary>
     Task<Invitation?> GetByHashAsync(string tokenHash, CancellationToken cancellationToken = default);
 
-    /// <summary>The invitations to the compartment, the newest first.</summary>
-    Task<IReadOnlyList<Invitation>> ListByCompartmentAsync(Compartment compartment, CancellationToken cancellationToken = default);
+    /// <summary>The invitations to the compartment, or to the platform when it is <see langword="null"/>, the newest first.</summary>
+    Task<IReadOnlyList<Invitation>> ListByCompartmentAsync(Compartment? compartment, CancellationToken cancellationToken = default);
 
     /// <summary>Revokes the invitation when it is neither accepted nor revoked; whether it was.</summary>
     Task<bool> RevokeAsync(Guid invitationId, Stamp revoked, CancellationToken cancellationToken = default);
@@ -169,6 +173,8 @@ public interface IInvitationStore
 /// address —; accepting checks everything again, all or nothing (Q3): the address of the account is the address
 /// invited, verified (Q2); the author is still active, still holds <c>invitations.send</c>, and may still assign
 /// every role; the compartment is still active. The membership and the roles then carry the author as their grantor.
+/// An operator is invited the same way, but for one thing: a platform role waits for a second person, and that person
+/// decides before the link exists (<see cref="InviteOperatorAsync"/>).
 /// </summary>
 public interface IInvitations
 {
@@ -182,6 +188,22 @@ public interface IInvitations
     Task<Result<IssuedInvitation>> IssueAsync(
         Compartment compartment, string email, IReadOnlyCollection<string> roles, InvitationDelivery delivery, Actor actor,
         bool designatesOwner = false, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Invites an operator: <paramref name="roles"/>, one platform role at least, each in the author's lists, given to
+    /// <paramref name="email"/>. Issued at once by the installation; proposed for a validation otherwise
+    /// (<see cref="IValidations"/>), where nothing leaves until a second person decided. Validated, it is sent, or its author
+    /// collects the link to hand over (<see cref="CollectOperatorLinkAsync"/>). The person who accepts holds the roles at
+    /// once. An operator already is refused (<see cref="RegistryErrors.AlreadyOperator"/>).
+    /// </summary>
+    Task<Result<ActOutcome<IssuedInvitation>>> InviteOperatorAsync(
+        string email, IReadOnlyCollection<string> roles, InvitationDelivery delivery, Actor actor, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Issues the invitation of an operator, validated, whose link its author hands over: the token is in the answer, this
+    /// once. The author alone collects it, before the act lapses.
+    /// </summary>
+    Task<Result<IssuedInvitation>> CollectOperatorLinkAsync(Guid actId, Actor actor, CancellationToken cancellationToken = default);
 
     /// <summary>Revokes an invitation waiting: its author, the owner of its compartment, or anyone who could issue it.</summary>
     Task<Result> RevokeAsync(Guid invitationId, Actor actor, CancellationToken cancellationToken = default);
@@ -200,7 +222,10 @@ public interface IInvitations
     /// <summary>The invitations to the compartment, the newest first.</summary>
     Task<IReadOnlyList<Invitation>> ListAsync(Compartment compartment, CancellationToken cancellationToken = default);
 
-    /// <summary>Deletes the invitations never accepted that lapsed or were revoked longer than the retention ago; how many. The host runs it by its scheduler under <see cref="RegistryJobs.Purge"/>.</summary>
+    /// <summary>The invitations of operators, the newest first.</summary>
+    Task<IReadOnlyList<Invitation>> ListOperatorsAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Deletes the invitations never accepted that lapsed or were revoked longer than the retention ago, and the acts that proposed those of operators, once they lapsed as long ago; how many. The host runs it by its scheduler under <see cref="RegistryJobs.Purge"/>.</summary>
     Task<int> PurgeAsync(Actor actor, CancellationToken cancellationToken = default);
 }
 
@@ -213,11 +238,15 @@ public static class RegistryJobs
 
 internal sealed class Invitations(
     IInvitationStore store,
+    IPendingActStore acts,
+    ActProposals proposals,
     ICompartmentStore compartments,
     IUserStore users,
     IMembershipStore memberships,
     IRoleStore roles,
+    IOperatorStore operators,
     AssignmentRules rules,
+    Operators operatorService,
     IMemberships membershipService,
     IOwnership ownership,
     IOptions<RegistryOptions> options,
@@ -233,13 +262,8 @@ internal sealed class Invitations(
         Guard.NotNull(roleNames);
         Guard.NotNull(actor);
         email = Normalize(email);
-        if (!IsEmail(email))
-            return Result.Failure<IssuedInvitation>(RegistryErrors.InvitationEmailInvalid(email));
-        var settings = options.Value.Invitations;
-        if (delivery == InvitationDelivery.Hand && !settings.HandDelivery)
-            return Result.Failure<IssuedInvitation>(RegistryErrors.HandDeliveryClosed());
-        if (delivery == InvitationDelivery.Email && sender is null)
-            return Result.Failure<IssuedInvitation>(RegistryErrors.NoInvitationSender());
+        if (WhyNotDeliverable(email, delivery) is { } undeliverable)
+            return Result.Failure<IssuedInvitation>(undeliverable);
 
         var record = await compartments.GetAsync(compartment, cancellationToken).ConfigureAwait(false);
         if (record is null)
@@ -250,14 +274,8 @@ internal sealed class Invitations(
         var named = roleNames.Distinct(StringComparer.Ordinal).ToList();
         if (named.Contains(RegistryRoles.Owner, StringComparer.Ordinal))
             return Result.Failure<IssuedInvitation>(RegistryErrors.RoleReserved(RegistryRoles.Owner));
-        foreach (var name in named)
-        {
-            var role = await roles.GetAsync(name, cancellationToken).ConfigureAwait(false);
-            if (role is null)
-                return Result.Failure<IssuedInvitation>(RegistryErrors.RoleNotFound(name));
-            if (role.Scope != RoleScope.Compartment)
-                return Result.Failure<IssuedInvitation>(RegistryErrors.RoleScopeMismatch(name, RoleScope.Compartment));
-        }
+        if (await WhyNotRolesAsync(named, RoleScope.Compartment, cancellationToken).ConfigureAwait(false) is { } unfit)
+            return Result.Failure<IssuedInvitation>(unfit);
         if (await rules.CoversAsync(actor, compartment, named, cancellationToken).ConfigureAwait(false) is { } refused)
             return Result.Failure<IssuedInvitation>(refused);
         if (designatesOwner)
@@ -276,6 +294,71 @@ internal sealed class Invitations(
         if (invited is not null && await memberships.IsMemberAsync(invited.Subject, compartment, cancellationToken).ConfigureAwait(false))
             return Result.Failure<IssuedInvitation>(RegistryErrors.AlreadyMember(email, compartment));
 
+        return Result.Success(await IssueAsync(record, email, named, designatesOwner, delivery, actor, validated: null, cancellationToken).ConfigureAwait(false));
+    }
+
+    public async Task<Result<ActOutcome<IssuedInvitation>>> InviteOperatorAsync(
+        string email, IReadOnlyCollection<string> roleNames, InvitationDelivery delivery, Actor actor, CancellationToken cancellationToken = default)
+    {
+        Guard.NotNull(roleNames);
+        Guard.NotNull(actor);
+        var invitation = new OperatorInvitation(Normalize(email), roleNames.Distinct(StringComparer.Ordinal).ToList(), delivery);
+        if (await WhyNotOperatorAsync(invitation, actor, cancellationToken).ConfigureAwait(false) is { } refused)
+            return Result.Failure<ActOutcome<IssuedInvitation>>(refused);
+        if (!AssignmentRules.IsJob(actor))
+        {
+            var proposed = await proposals.ProposeAsync(new ProposedAct(PendingActKind.OperatorInvitation) { Invitation = invitation }, actor, cancellationToken).ConfigureAwait(false);
+            return proposed.IsSuccess
+                ? Result.Success(new ActOutcome<IssuedInvitation>(null, proposed.Value))
+                : Result.Failure<ActOutcome<IssuedInvitation>>(proposed.Error!);
+        }
+        return Result.Success(new ActOutcome<IssuedInvitation>(await IssueAsync(invitation, actor, validated: null, cancellationToken).ConfigureAwait(false), null));
+    }
+
+    /// <summary>Applies the invitation of an operator validated, everything checked again: sends it, or leaves its link for its author to collect.</summary>
+    internal async Task<Result> ApplyOperatorAsync(PendingAct act, Stamp validated, CancellationToken cancellationToken)
+    {
+        var (invitation, author) = (act.Invitation!, act.Proposed.By);
+        if (await WhyNotAuthorAsync(author, null, invitation.Roles, RegistryOperations.OperatorsGrant, cancellationToken).ConfigureAwait(false) is { } why)
+            return Result.Failure(RegistryErrors.InvitationStale(why));
+        if (await WhyNotOperatorAsync(invitation, author, cancellationToken).ConfigureAwait(false) is { } refused)
+            return Result.Failure(refused);
+        if (invitation.Delivery == InvitationDelivery.Email)
+            await IssueAsync(invitation, author, validated, cancellationToken).ConfigureAwait(false);
+        return Result.Success();
+    }
+
+    public async Task<Result<IssuedInvitation>> CollectOperatorLinkAsync(Guid actId, Actor actor, CancellationToken cancellationToken = default)
+    {
+        Guard.NotNull(actor);
+        var act = await acts.GetAsync(actId, cancellationToken).ConfigureAwait(false);
+        if (act is not { Kind: PendingActKind.OperatorInvitation, Invitation: { Delivery: InvitationDelivery.Hand } invitation } || act.Proposed.By != actor)
+            return Result.Failure<IssuedInvitation>(RegistryErrors.ActNotFound());
+        var now = time.GetUtcNow();
+        if (act.Rejected is not null || act.ConsumedAt is not null)
+            return Result.Failure<IssuedInvitation>(RegistryErrors.ActClosed());
+        if (now >= act.ExpiresAt)
+            return Result.Failure<IssuedInvitation>(RegistryErrors.ActExpired());
+        if (act.Validated is null)
+            return Result.Failure<IssuedInvitation>(RegistryErrors.ActNotValidated());
+        if (await WhyNotAuthorAsync(actor, null, invitation.Roles, RegistryOperations.OperatorsGrant, cancellationToken).ConfigureAwait(false) is { } why)
+            return Result.Failure<IssuedInvitation>(RegistryErrors.InvitationStale(why));
+        if (await WhyNotOperatorAsync(invitation, actor, cancellationToken).ConfigureAwait(false) is { } refused)
+            return Result.Failure<IssuedInvitation>(refused);
+        if (!await acts.TryConsumeAsync(actId, PendingActKind.OperatorInvitation, subject: null, actor, now, cancellationToken).ConfigureAwait(false))
+            return Result.Failure<IssuedInvitation>(RegistryErrors.ActClosed());
+        return Result.Success(await IssueAsync(invitation, actor, act.Validated, cancellationToken).ConfigureAwait(false));
+    }
+
+    private Task<IssuedInvitation> IssueAsync(OperatorInvitation invitation, Actor author, Stamp? validated, CancellationToken cancellationToken)
+        => IssueAsync(null, invitation.Email, invitation.Roles, designatesOwner: false, invitation.Delivery, author, validated, cancellationToken);
+
+    // Issues an invitation checked: those waiting for the same address and the same place are revoked, the link is sent or answered.
+    private async Task<IssuedInvitation> IssueAsync(
+        CompartmentRecord? record, string email, IReadOnlyCollection<string> named, bool designatesOwner, InvitationDelivery delivery,
+        Actor actor, Stamp? validated, CancellationToken cancellationToken)
+    {
+        var compartment = record?.Compartment;
         var now = time.GetUtcNow();
         var issued = new Stamp(now, actor);
         foreach (var waiting in (await store.ListByCompartmentAsync(compartment, cancellationToken).ConfigureAwait(false))
@@ -283,14 +366,14 @@ internal sealed class Invitations(
             await store.RevokeAsync(waiting.InvitationId, issued, cancellationToken).ConfigureAwait(false);
 
         var (token, hash) = InvitationTokens.New();
-        var invitation = new Invitation(Guid.NewGuid(), hash, compartment, email, named, designatesOwner, delivery, issued, now + settings.Lifetime);
+        var invitation = new Invitation(Guid.NewGuid(), hash, compartment, email, named, designatesOwner, delivery, issued, now + options.Value.Invitations.Lifetime, Validated: validated);
         await store.InsertAsync(invitation, cancellationToken).ConfigureAwait(false);
         if (delivery == InvitationDelivery.Hand)
-            return Result.Success(new IssuedInvitation(invitation, token));
+            return new IssuedInvitation(invitation, token);
 
         try
         {
-            await sender!.SendAsync(new InvitationMessage(email, token, invitation.ExpiresAt, compartment, record.DisplayName), cancellationToken).ConfigureAwait(false);
+            await sender!.SendAsync(new InvitationMessage(email, token, invitation.ExpiresAt, compartment, record?.DisplayName), cancellationToken).ConfigureAwait(false);
         }
         catch
         {
@@ -298,7 +381,46 @@ internal sealed class Invitations(
             await store.RevokeAsync(invitation.InvitationId, issued, CancellationToken.None).ConfigureAwait(false);
             throw;
         }
-        return Result.Success(new IssuedInvitation(invitation, null));
+        return new IssuedInvitation(invitation, null);
+    }
+
+    private Error? WhyNotDeliverable(string email, InvitationDelivery delivery)
+    {
+        if (!IsEmail(email))
+            return RegistryErrors.InvitationEmailInvalid(email);
+        if (delivery == InvitationDelivery.Hand && !options.Value.Invitations.HandDelivery)
+            return RegistryErrors.HandDeliveryClosed();
+        return delivery == InvitationDelivery.Email && sender is null ? RegistryErrors.NoInvitationSender() : null;
+    }
+
+    private async Task<Error?> WhyNotRolesAsync(IReadOnlyCollection<string> names, RoleScope scope, CancellationToken cancellationToken)
+    {
+        foreach (var name in names)
+        {
+            var role = await roles.GetAsync(name, cancellationToken).ConfigureAwait(false);
+            if (role is null)
+                return RegistryErrors.RoleNotFound(name);
+            if (role.Scope != scope)
+                return RegistryErrors.RoleScopeMismatch(name, scope);
+        }
+        return null;
+    }
+
+    // Why the author cannot invite this operator, or null: checked when it is proposed, validated and collected.
+    private async Task<Error?> WhyNotOperatorAsync(OperatorInvitation invitation, Actor author, CancellationToken cancellationToken)
+    {
+        if (WhyNotDeliverable(invitation.Email, invitation.Delivery) is { } undeliverable)
+            return undeliverable;
+        if (invitation.Roles.Count == 0)
+            return RegistryErrors.InvitationWithoutRole();
+        if (await WhyNotRolesAsync(invitation.Roles, RoleScope.Platform, cancellationToken).ConfigureAwait(false) is { } unfit)
+            return unfit;
+        if (await rules.CoversAsync(author, compartment: null, invitation.Roles, cancellationToken).ConfigureAwait(false) is { } beyond)
+            return beyond;
+        if (await users.FindByEmailAsync(invitation.Email, cancellationToken).ConfigureAwait(false) is not { } invited)
+            return null;
+        return AssignmentRules.Own(invited.Subject, author)
+            ?? ((await operators.ListRolesAsync(invited.Subject, cancellationToken).ConfigureAwait(false)).Count > 0 ? RegistryErrors.AlreadyOperator(invitation.Email) : null);
     }
 
     public async Task<Result> RevokeAsync(Guid invitationId, Actor actor, CancellationToken cancellationToken = default)
@@ -339,35 +461,58 @@ internal sealed class Invitations(
 
         // Granted by the author, who answers for them (A8); dated by the acceptance, when they take effect.
         var author = invitation.Issued.By;
-        if (!await memberships.IsMemberAsync(subject, invitation.Compartment, cancellationToken).ConfigureAwait(false))
+        var applied = invitation.Compartment is { } compartment
+            ? await JoinAsync(invitation, compartment, subject, author, cancellationToken).ConfigureAwait(false)
+            : await BecomeOperatorAsync(invitation, subject, author, cancellationToken).ConfigureAwait(false);
+        if (applied.IsFailure)
+            return applied;
+        await publisher.PublishAsync(new InvitationAcceptedEvent { OccurredAt = now, InvitationId = invitation.InvitationId, Compartment = invitation.Compartment, Subject = subject, By = author }, cancellationToken).ConfigureAwait(false);
+        return Result.Success();
+    }
+
+    // The second person decided before the link existed: the roles take effect at once.
+    private async Task<Result> BecomeOperatorAsync(Invitation invitation, string subject, Actor author, CancellationToken cancellationToken)
+    {
+        foreach (var role in invitation.Roles)
         {
-            var added = await membershipService.AddAsync(subject, invitation.Compartment, author, cancellationToken).ConfigureAwait(false);
+            var assigned = await operatorService.ApplyAsync(subject, role, author, cancellationToken).ConfigureAwait(false);
+            if (assigned.IsFailure)
+                return assigned;
+        }
+        return Result.Success();
+    }
+
+    private async Task<Result> JoinAsync(Invitation invitation, Compartment compartment, string subject, Actor author, CancellationToken cancellationToken)
+    {
+        if (!await memberships.IsMemberAsync(subject, compartment, cancellationToken).ConfigureAwait(false))
+        {
+            var added = await membershipService.AddAsync(subject, compartment, author, cancellationToken).ConfigureAwait(false);
             if (added.IsFailure)
                 return added;
         }
         foreach (var role in invitation.Roles)
         {
-            var assigned = await membershipService.AssignRoleAsync(subject, invitation.Compartment, role, author, cancellationToken).ConfigureAwait(false);
+            var assigned = await membershipService.AssignRoleAsync(subject, compartment, role, author, cancellationToken).ConfigureAwait(false);
             if (assigned.IsFailure)
                 return assigned;
         }
-        if (invitation.DesignatesOwner)
-        {
-            var seated = await ownership.SeatAsync(invitation.Compartment, subject, author, cancellationToken).ConfigureAwait(false);
-            if (seated.IsFailure)
-                return seated;
-        }
-        await publisher.PublishAsync(new InvitationAcceptedEvent { OccurredAt = now, InvitationId = invitation.InvitationId, Compartment = invitation.Compartment, Subject = subject, By = author }, cancellationToken).ConfigureAwait(false);
-        return Result.Success();
+        return invitation.DesignatesOwner
+            ? await ownership.SeatAsync(compartment, subject, author, cancellationToken).ConfigureAwait(false)
+            : Result.Success();
     }
 
     public Task<IReadOnlyList<Invitation>> ListAsync(Compartment compartment, CancellationToken cancellationToken = default)
         => store.ListByCompartmentAsync(Guard.NotNull(compartment), cancellationToken);
 
-    public Task<int> PurgeAsync(Actor actor, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<Invitation>> ListOperatorsAsync(CancellationToken cancellationToken = default)
+        => store.ListByCompartmentAsync(null, cancellationToken);
+
+    public async Task<int> PurgeAsync(Actor actor, CancellationToken cancellationToken = default)
     {
         Guard.NotNull(actor);
-        return store.DeleteDeadBeforeAsync(time.GetUtcNow() - options.Value.Invitations.Retention, cancellationToken);
+        var before = time.GetUtcNow() - options.Value.Invitations.Retention;
+        return await store.DeleteDeadBeforeAsync(before, cancellationToken).ConfigureAwait(false)
+               + await acts.DeleteInvitationsBeforeAsync(before, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<Invitation?> FindAsync(string token, CancellationToken cancellationToken)
@@ -381,13 +526,29 @@ internal sealed class Invitations(
             return "the account is not an active user of the directory";
         if (!string.Equals(Normalize(user.Email), invitation.Email, StringComparison.Ordinal) || !emailVerified)
             return "the account does not carry the address invited, verified";
-        var record = await compartments.GetAsync(invitation.Compartment, cancellationToken).ConfigureAwait(false);
-        if (record is null || record.Status != CompartmentStatus.Active)
-            return "the compartment is not active";
-        if (invitation.DesignatesOwner && record.Owner is not null)
-            return "the compartment has an owner already";
+        if (invitation.Compartment is { } compartment)
+        {
+            var record = await compartments.GetAsync(compartment, cancellationToken).ConfigureAwait(false);
+            if (record is null || record.Status != CompartmentStatus.Active)
+                return "the compartment is not active";
+            if (invitation.DesignatesOwner && record.Owner is not null)
+                return "the compartment has an owner already";
+        }
 
         var author = invitation.Issued.By;
+        if (invitation.Compartment is null && invitation.Validated is null && !AssignmentRules.IsJob(author))
+            return "nobody validated it";
+        if (await WhyNotAuthorAsync(author, invitation.Compartment, invitation.Roles,
+                invitation.Compartment is null ? RegistryOperations.OperatorsGrant : RegistryOperations.InvitationsSend, cancellationToken).ConfigureAwait(false) is { } why)
+            return why;
+        if (invitation.DesignatesOwner && !await rules.DesignatesOwnersAsync(author, cancellationToken).ConfigureAwait(false))
+            return "its author may no longer designate an owner";
+        return null;
+    }
+
+    // Why its author may no longer give what it gives, or null.
+    private async Task<string?> WhyNotAuthorAsync(Actor author, Compartment? compartment, IReadOnlyCollection<string> names, Operation operation, CancellationToken cancellationToken)
+    {
         if (AssignmentRules.IsJob(author))
             return null;
         if (!RegistryRules.IsSubject(author.Value))
@@ -395,16 +556,14 @@ internal sealed class Invitations(
         var authorRecord = await users.GetAsync(RegistryRules.NormalizeSubject(author.Value), cancellationToken).ConfigureAwait(false);
         if (authorRecord is null || authorRecord.Status != UserStatus.Active)
             return "its author is no longer an active user";
-        if (!await rules.HoldsAsync(author, invitation.Compartment, RegistryOperations.InvitationsSend.Identity, cancellationToken).ConfigureAwait(false))
-            return "its author no longer holds invitations.send";
-        foreach (var role in invitation.Roles)
+        if (!await rules.HoldsAsync(author, compartment, operation, cancellationToken).ConfigureAwait(false))
+            return $"its author no longer holds {operation.Identity}";
+        foreach (var role in names)
             if (await roles.GetAsync(role, cancellationToken).ConfigureAwait(false) is null)
                 return $"role '{role}' no longer exists";
-        if (await rules.CoversAsync(author, invitation.Compartment, invitation.Roles, cancellationToken).ConfigureAwait(false) is not null)
-            return "its author may no longer assign every role it gives";
-        if (invitation.DesignatesOwner && !await rules.DesignatesOwnersAsync(author, cancellationToken).ConfigureAwait(false))
-            return "its author may no longer designate an owner";
-        return null;
+        return await rules.CoversAsync(author, compartment, names, cancellationToken).ConfigureAwait(false) is not null
+            ? "its author may no longer assign every role it gives"
+            : null;
     }
 
     // The author, the owner of the compartment, or anyone who could issue it.
@@ -412,7 +571,7 @@ internal sealed class Invitations(
     {
         if (AssignmentRules.IsJob(actor) || actor == invitation.Issued.By)
             return true;
-        var record = await compartments.GetAsync(invitation.Compartment, cancellationToken).ConfigureAwait(false);
+        var record = invitation.Compartment is null ? null : await compartments.GetAsync(invitation.Compartment, cancellationToken).ConfigureAwait(false);
         if (record?.Owner is { } owner && RegistryRules.IsSubject(actor.Value) && RegistryRules.NormalizeSubject(actor.Value) == owner)
             return true;
         return await rules.CoversAsync(actor, invitation.Compartment, invitation.Roles, cancellationToken).ConfigureAwait(false) is null

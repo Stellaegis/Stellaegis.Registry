@@ -116,7 +116,7 @@ public sealed class PostgreSqlFixture : IRegistryDatabaseFixture
             delete from reg.pending_acts; delete from reg.invitation_roles; delete from reg.invitations;
             delete from reg.ownership_transfer_kept_roles; delete from reg.ownership_transfers;
             delete from reg.member_roles; delete from reg.memberships; delete from reg.operator_roles;
-            delete from reg.role_assignable_roles; delete from reg.role_operations; delete from reg.roles; delete from reg.operations;
+            delete from reg.role_assignable_roles; delete from reg.role_operations; delete from reg.roles; delete from reg.operations; delete from reg.applications;
             delete from reg.compartments; delete from reg.users
             """;
         await command.ExecuteNonQueryAsync(cancellationToken);

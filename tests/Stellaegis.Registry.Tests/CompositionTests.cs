@@ -60,10 +60,10 @@ public sealed class CompositionTests
 
         using var scope = app.Services.CreateScope();
         var services = scope.ServiceProvider;
-        await services.GetRequiredService<ICatalog>().RecordAsync([Inventory, Billing, RegistryModule.Declaration, IdentityModule.Declaration], Ct);
-        Assert.True((await services.GetRequiredService<IRoles>().DeclareAsync(DeclaredRoles, By, Ct)).IsSuccess);
+        Assert.True((await services.GetRequiredService<IApplications>().InstallAsync(
+            OfBase([Inventory, Billing, RegistryModule.Declaration, IdentityModule.Declaration], DeclaredRoles), By, cancellationToken: Ct)).IsSuccess);
         Assert.True((await services.GetRequiredService<IRoles>().CreateAsync("access_manager", RoleScope.Compartment,
-            new RoleDefinition(RoleCategory.Administration, "Access manager", [IdentityOperations.UsersBlock.Identity, RegistryOperations.InvitationsSend.Identity],
+            new RoleDefinition(RoleCategory.Administration, "Access manager", [On(IdentityOperations.UsersBlock), On(RegistryOperations.InvitationsSend)],
                 AssignableRoles.Every(CompartmentRoleSelector.Business)), By, Ct)).IsSuccess);
         Assert.True((await services.GetRequiredService<ICompartments>().CreateAsync(Acme, "Acme SA", By, Ct)).IsSuccess);
 
@@ -117,7 +117,7 @@ public sealed class CompositionTests
         {
             var validations = scope.ServiceProvider.GetRequiredService<IValidations>();
             Assert.Equal(PendingActKind.HandDelivery, (await validations.ListAsync(Ct)).Single(act => act.ActId == approval).Kind);
-            Assert.True((await validations.ValidateAsync(approval, Actor.Parse(@"system:SATURN-fred"), ValidationChannel.Console, Ct)).IsSuccess);
+            Assert.True((await validations.ValidateAsync(approval, Actor.Parse("system:console"), ValidationChannel.Console, Ct)).IsSuccess);
         }
 
         var given = await fred.PostAsJsonAsync($"/api/admin/identity/users/{people.Jane}/password-reset", new IssueLinkRequest("hand", approval), Ct);

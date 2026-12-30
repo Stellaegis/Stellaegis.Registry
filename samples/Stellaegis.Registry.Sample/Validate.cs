@@ -8,7 +8,7 @@ namespace Stellaegis.Registry.Sample;
 
 /// <summary>
 /// The second channel of the sensitive acts: what a person asked on the administration routes — a platform role, the
-/// definition of a role, the rescue of a compartment — waits, and is validated here, by whoever may open the
+/// definition of a role, the invitation of an operator, the rescue of a compartment — waits, and is validated here, by whoever may open the
 /// administration connection of the database. The same executable, a process apart, under the installer's role, the
 /// actor the system account that runs it: whoever stole a web access asks, and the act waits.
 /// <code>
@@ -43,6 +43,9 @@ public static class Validate
         services.AddStellaegisModule(InventoryModule.Declaration);
         services.AddStellaegisAccessPostgreSQL(options => options.ConnectionString = administration);
         services.AddStellaegisRegistryPostgreSQL(options => options.ConnectionString = administration);
+        // The act takes effect in this process: it reads the options of the invitations the application reads, and a host
+        // that sends them by e-mail registers its sender here too.
+        services.AddStellaegisOptions<RegistryOptions>(configuration, RegistryOptions.SectionName);
         services.AddStellaegisRightsSink<AccessRightsSink>();
         await using var provider = services.BuildServiceProvider();
         await using var scope = provider.CreateAsyncScope();
@@ -55,7 +58,7 @@ public static class Validate
             if (waiting.Count == 0)
                 Console.WriteLine("No act waits for a validation.");
             foreach (var act in waiting)
-                Console.WriteLine($"{act.ActId}  {Describe(act)} — asked by {act.Proposed.By} at {act.Proposed.At:u}, until {act.ExpiresAt:u}");
+                Console.WriteLine($"{act.ActId}  {Describe(act)}, asked by {act.Proposed.By} at {act.Proposed.At:u}, until {act.ExpiresAt:u}");
             return 0;
         }
 
@@ -77,7 +80,9 @@ public static class Validate
     private static string Describe(PendingAct act) => act.Kind switch
     {
         PendingActKind.PlatformRole => $"platform role {act.Role} for {act.Subject}",
-        PendingActKind.RoleDefinition => $"role {act.Role} ({act.Scope?.ToString().ToLowerInvariant()}): {string.Join(", ", act.Definition?.Operations ?? [])}",
+        PendingActKind.RoleDefinition => $"role {act.Role} ({act.Scope?.ToString().ToLowerInvariant()}): {string.Join(", ", act.Definition?.Permissions ?? [])}",
+        PendingActKind.OperatorInvitation => $"invitation of {act.Invitation?.Email} as an operator: {string.Join(", ", act.Invitation?.Roles ?? [])}",
+        PendingActKind.HandDelivery => $"password reset link of {act.Subject}, handed over",
         _ => $"rescue of {act.Compartment}: {act.Subject} seated as its owner",
     };
 }

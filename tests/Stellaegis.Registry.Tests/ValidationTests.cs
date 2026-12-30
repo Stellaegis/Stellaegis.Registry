@@ -16,7 +16,7 @@ public sealed class ValidationTests
     private static readonly Actor AsJohn = Actor.Parse(John);
     private static readonly string Nina = Guid.Parse("5b6c7d8e-9f01-4a2b-8c3d-4e5f60718293").ToString("N");
     private static readonly Actor AsNina = Actor.Parse(Nina);
-    private static readonly Actor Console = Actor.Parse(@"system:SATURN-fred");
+    private static readonly Actor Console = Actor.Parse("system:console");
 
     /// <summary>
     /// John an operator — super_admin, every role assignable —, Nina a validator — validations.decide, every platform
@@ -27,8 +27,8 @@ public sealed class ValidationTests
         var host = await new TestHost().InstalledAsync(Ct);
         Assert.True((await host.Users.RecordAsync(Nina, "nina@acme.test", "Nina", By, Ct)).IsSuccess);
         Assert.True((await host.Roles.CreateAsync("validator", RoleScope.Platform, new RoleDefinition(RoleCategory.Administration, "Validator",
-            [RegistryOperations.ValidationsDecide.Identity], AssignableRoles.Every(CompartmentRoleSelector.None, allPlatform: true)), By, Ct)).IsSuccess);
-        Assert.True((await host.Roles.CreateAsync("ops", RoleScope.Platform, new RoleDefinition(RoleCategory.Administration, "Operations", [ItemsPurge.Identity]), By, Ct)).IsSuccess);
+            [On(RegistryOperations.ValidationsDecide)], AssignableRoles.Every(CompartmentRoleSelector.None, allPlatform: true)), By, Ct)).IsSuccess);
+        Assert.True((await host.Roles.CreateAsync("ops", RoleScope.Platform, new RoleDefinition(RoleCategory.Administration, "Operations", [On(ItemsPurge)]), By, Ct)).IsSuccess);
         Assert.Null((await host.Operators.AssignAsync(John, "super_admin", By, Ct)).Value);   // the installation: at once
         Assert.Null((await host.Operators.AssignAsync(Nina, "validator", By, Ct)).Value);
         host.Sink.Clear();
@@ -78,7 +78,7 @@ public sealed class ValidationTests
         Assert.True((await Validations(host).ValidateAsync(act.ActId, AsNina, ValidationChannel.Screen, Ct)).IsSuccess);
 
         Assert.Equal(["ops"], await host.Operators.ListRolesAsync(Jane, Ct));
-        Assert.Equal(["items.purge"], host.Sink.Last(RightsSinkCallKind.ReplaceAdminGrants)!.Values);
+        Assert.Equal(Base("items.purge"), host.Sink.Last(RightsSinkCallKind.ReplaceAdminGrants)!.Values);
         var closed = (await Validations(host).ListAsync(Ct)).Single(a => a.ActId == act.ActId);
         Assert.Equal((AsJohn, AsNina), (closed.Proposed.By, closed.Validated!.By));
         Assert.Contains(host.Events.Events, e => e is PendingActClosedEvent { Validated: true });
@@ -90,20 +90,20 @@ public sealed class ValidationTests
     {
         using var host = await PlatformAsync();
 
-        var created = await host.Roles.CreateAsync("clerk", RoleScope.Compartment, new RoleDefinition(RoleCategory.Business, "Clerk", [ItemsRead.Identity]), AsJohn, Ct);
+        var created = await host.Roles.CreateAsync("clerk", RoleScope.Compartment, new RoleDefinition(RoleCategory.Business, "Clerk", [On(ItemsRead)]), AsJohn, Ct);
         Assert.True(created.Value.IsPending);
         Assert.Equal(RegistryErrors.RoleNotFoundCode, (await host.Roles.GetAsync("clerk", Ct)).Error!.Code);
         Assert.True((await Validations(host).ValidateAsync(created.Value.Pending!.ActId, Console, ValidationChannel.Console, Ct)).IsSuccess);   // the only operator, at the console
         var clerk = (await host.Roles.GetAsync("clerk", Ct)).Value;
         Assert.Equal(AsJohn, clerk.Audit.Created.By);
-        Assert.Equal(["items.read"], clerk.Operations);
+        Assert.Equal(["items.read"], clerk.Operations());
 
-        var renamed = await host.Roles.UpdateAsync("clerk", new RoleDefinition(RoleCategory.Business, "Desk clerk", [ItemsRead.Identity]), AsJohn, Ct);
+        var renamed = await host.Roles.UpdateAsync("clerk", new RoleDefinition(RoleCategory.Business, "Desk clerk", [On(ItemsRead)]), AsJohn, Ct);
         Assert.False(renamed.Value.IsPending);
         Assert.Equal("Desk clerk", renamed.Value.Value!.DisplayName);
-        var widened = await host.Roles.UpdateAsync("clerk", new RoleDefinition(RoleCategory.Business, "Desk clerk", [ItemsRead.Identity, ItemsWrite.Identity]), AsJohn, Ct);
+        var widened = await host.Roles.UpdateAsync("clerk", new RoleDefinition(RoleCategory.Business, "Desk clerk", [On(ItemsRead), On(ItemsWrite)]), AsJohn, Ct);
         Assert.True(widened.Value.IsPending);
-        Assert.Equal(["items.read"], (await host.Roles.GetAsync("clerk", Ct)).Value.Operations);
+        Assert.Equal(["items.read"], (await host.Roles.GetAsync("clerk", Ct)).Value.Operations());
 
         // Who holds the role does not validate its new definition.
         Assert.True((await host.Memberships.AddAsync(Nina, Acme, By, Ct)).IsSuccess);

@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Stellaegis.Primitives;
+using Stellaegis.Primitives.Hosting;
 using Stellaegis.Registry.InMemory;
 
 namespace Stellaegis.Registry;
@@ -9,7 +10,7 @@ namespace Stellaegis.Registry;
 public static class ServiceCollectionExtensions
 {
     /// <summary>
-    /// Registers the services of the registry — the catalogue, the roles, the compartments, the user directory,
+    /// Registers the services of the registry — the applications, the catalogue, the roles, the compartments, the user directory,
     /// the memberships, the operators — and the projector that hands the effective rights to the
     /// <see cref="IRightsSink"/> after every change, and declares the module to the application. The stores come
     /// from an adapter: <see cref="AddStellaegisRegistryInMemory"/>, or <c>Stellaegis.Registry.PostgreSQL</c>, which
@@ -25,14 +26,17 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<IEventPublisher>(NullEventPublisher.Instance);
         services.TryAddScoped<IRightsSink, NullRightsSink>();
         services.TryAddScoped<RightsProjector>();
+        services.TryAddScoped<IRightsProjection>(provider => provider.GetRequiredService<RightsProjector>());
         services.TryAddScoped<AssignmentRules>();
         services.TryAddScoped<Ownership>();
-        services.AddOptions<RegistryOptions>();
-        services.TryAddScoped<IInvitations, Invitations>();
+        services.AddStellaegisOptions<RegistryOptions>(_ => { });   // validated at startup, whoever configures them
+        services.TryAddScoped<Invitations>();
+        services.TryAddScoped<IInvitations>(provider => provider.GetRequiredService<Invitations>());
         services.TryAddScoped<ActProposals>();
         services.TryAddScoped<IValidations, Validations>();
         services.TryAddScoped<IOwnership>(provider => provider.GetRequiredService<Ownership>());
         services.TryAddScoped<ICatalog, Catalog>();
+        services.TryAddScoped<IApplications, Applications>();
         services.TryAddScoped<Roles>();
         services.TryAddScoped<IRoles>(provider => provider.GetRequiredService<Roles>());
         services.TryAddScoped<ICompartments, Compartments>();
@@ -53,6 +57,7 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<InMemoryRegistryData>();
         services.TryAddSingleton<ICompartmentStore, InMemoryCompartmentStore>();
         services.TryAddSingleton<IUserStore, InMemoryUserStore>();
+        services.TryAddSingleton<IApplicationStore, InMemoryApplicationStore>();
         services.TryAddSingleton<ICatalogStore, InMemoryCatalogStore>();
         services.TryAddSingleton<IRoleStore, InMemoryRoleStore>();
         services.TryAddSingleton<IMembershipStore, InMemoryMembershipStore>();

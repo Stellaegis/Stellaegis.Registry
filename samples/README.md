@@ -31,22 +31,27 @@ In order, every write under the actor `job:install`:
 2. the four schemas — `ident`, `oidc`, `authz`, `reg` — installed by the life cycle of Primitives under the
    administration connection: one database, four schemas, one role (the example shares the instance; a deployment
    splits them by configuration alone);
-3. **the catalogue**: every operation every module declares — 45 operations from 5 modules: the inventory, the
-   accounts, the issuer, Access, the registry — recorded from `GetStellaegisModules()`, nothing seeded by hand; and
-   **the roles the application declares** in code (`SampleRoles`): the operations of `owner`, the role the registry
-   reserves for the owner of a compartment; `tenant_administrator`, `shop_manager`, `operator` in the compartments;
-   `super_admin` on the platform with every operation of the catalogue;
+3. **the two applications this host serves, each from its manifest** (`SampleApplications`), and what each changes, said:
+   - the base, `stellaegis`: the 42 operations of the accounts, the issuer, Access and the registry, and the five platform
+     roles the package provides, named in French;
+   - `inventory`, the company's own: 3 operations; three roles in the compartments and one on the platform, recorded as
+     `inventory_tenant_administrator`, `inventory_shop_manager`, `inventory_operator` and `inventory_platform_manager`;
+     what the owner of a compartment does in it; its desktop program, `inventory_desktop`.
+
+   The rights of everyone are then handed to Access once more: an Access that starts empty, or that an update emptied,
+   receives them here;
 4. **the first administrator**: created in Identity without a password — whose identifier comes back —, and recorded
    in the registry;
 5. **the compartment `acme`, created with the administrator seated as its owner**, in one gesture: its first member,
    holding `owner`, which nobody else touches;
-6. the administrator made `super_admin` on the platform — at once: the installation is the one actor whose platform
-   roles wait for no validation. Each grant goes through the sink into Access;
-7. the native client `desktop` and the credentials of the `inventory` module, in the issuer;
+6. the administrator made `super_admin` on the platform, and `inventory_platform_manager`: no role of the base holds what
+   an application does. At once: the installation is the one actor whose platform roles wait for no validation. Each
+   grant goes through the sink into Access;
+7. the native client `inventory_desktop`, which the manifest names and the configuration gives its redirect address, and the credentials of the `inventory` module, in the issuer;
 8. **the administrator's activation link**, printed: no password goes through the command line, its history or the
    list of processes.
 
-Run again, it changes nothing: the scripts are recorded, the declared roles re-applied, the administrator, the
+Run again, it changes nothing: the scripts are recorded, the applications in place, the administrator, the
 compartment and its owner exist; an administrator still waiting for their activation gets a new link.
 
 Seating the owner with the compartment is the gesture of a company installing its own system, which knows who holds
@@ -75,8 +80,8 @@ again: the code is asked on `/login/mfa`, and the tokens carry `amr` `pwd`, `otp
 
 ## Validating
 
-Some acts wait for a second channel: assigning a platform role, creating a role or changing what it grants, rescuing
-a compartment. Asked by a person on the routes, they answer 202 and take effect nowhere. The second channel of the
+Some acts wait for a second channel: assigning a platform role, inviting an operator, creating a role or changing what
+it grants, rescuing a compartment. Asked by a person on the routes, they answer 202 and take effect nowhere. The second channel of the
 example is the console — the same executable, under the administration connection, the actor the system account
 that runs it:
 
@@ -86,7 +91,7 @@ dotnet run -- validate <act-id>           # validates one: it takes effect at on
 dotnet run -- validate <act-id> --reject  # refuses it
 ```
 
-Whoever stole a web access asks, and the act waits. Another person holding `validations.write` could validate it
+Whoever stole a web access asks, and the act waits. Another person holding `validations.decide` could validate it
 on screen as well — `POST /api/admin/registry/validations/{id}/validate` —, never its author.
 
 ## Playing the chain
@@ -104,9 +109,9 @@ function Get-Token {
   $challenge = [Convert]::ToBase64String($hash).TrimEnd('=').Replace('+','-').Replace('/','_')
   # Sign in in the browser, then read the code in the address it lands on: nothing listens on the loopback here,
   # the page fails to load and the URL holds the code.
-  Start-Process "$base/connect/authorize?client_id=desktop&redirect_uri=http://127.0.0.1:7890/callback&response_type=code&scope=openid%20offline_access%20email%20profile%20inventory%20issuer&code_challenge=$challenge&code_challenge_method=S256&state=xyz"
+  Start-Process "$base/connect/authorize?client_id=inventory_desktop&redirect_uri=http://127.0.0.1:7890/callback&response_type=code&scope=openid%20offline_access%20email%20profile%20inventory%20issuer&code_challenge=$challenge&code_challenge_method=S256&state=xyz"
   $code = Read-Host "code"
-  (curl.exe -sk "$base/connect/token" -d grant_type=authorization_code -d client_id=desktop -d code=$code -d code_verifier=$verifier -d redirect_uri=http://127.0.0.1:7890/callback | ConvertFrom-Json).access_token
+  (curl.exe -sk "$base/connect/token" -d grant_type=authorization_code -d client_id=inventory_desktop -d code=$code -d code_verifier=$verifier -d redirect_uri=http://127.0.0.1:7890/callback | ConvertFrom-Json).access_token
 }
 $admin = Get-Token    # sign in as admin@acme.test, with the code of the authenticator
 ```
@@ -118,14 +123,15 @@ Then the chain:
 curl.exe -sk "$base/api/items" -H "Authorization: Bearer $admin"
 curl.exe -sk -X POST "$base/api/items" -H "Authorization: Bearer $admin" -H "Content-Type: application/json" -d '{"name":"bolt"}'
 
-# The compartment and its owner, the catalogue the installation recorded, the roles declared — each row with who
-# wrote it and when.
+# The applications, the compartment and its owner, the catalogue, the roles declared — each row with who wrote it and
+# when, each operation in its application.
+curl.exe -sk "$base/api/admin/registry/applications" -H "Authorization: Bearer $admin"
 curl.exe -sk "$base/api/admin/registry/compartments/acme" -H "Authorization: Bearer $admin"
 curl.exe -sk "$base/api/admin/registry/catalog" -H "Authorization: Bearer $admin"
 curl.exe -sk "$base/api/admin/registry/roles" -H "Authorization: Bearer $admin"
 
 # GRANT: a role created by hand, over the catalogue — it waits (202, the act), and is not there yet (404).
-curl.exe -sk -X POST "$base/api/admin/registry/roles" -H "Authorization: Bearer $admin" -H "Content-Type: application/json" -d '{"name":"storekeeper","scope":"compartment","category":"business","displayName":"Magasinier","operations":["items.read"]}'
+curl.exe -sk -X POST "$base/api/admin/registry/roles" -H "Authorization: Bearer $admin" -H "Content-Type: application/json" -d '{"name":"storekeeper","scope":"compartment","category":"business","displayName":"Magasinier","operations":[{"application":"inventory","operation":"items.read"}]}'
 curl.exe -sk "$base/api/admin/registry/roles/storekeeper" -H "Authorization: Bearer $admin" -w "%{http_code}"
 # In another terminal: the act listed, then validated — the role exists (200).
 #   dotnet run -- validate
@@ -149,12 +155,23 @@ curl.exe -sk "$base/api/items" -H "Authorization: Bearer $paulToken"
 curl.exe -sk -X POST "$base/api/items" -H "Authorization: Bearer $paulToken" -H "Content-Type: application/json" -d '{"name":"nut"}' -w "%{http_code}"
 curl.exe -sk -X DELETE "$base/api/admin/inventory/compartments/acme" -H "Authorization: Bearer $paulToken" -w "%{http_code}"
 
-# A platform role asked for Paul: whoever holds the platform holds every compartment, so it waits (202) — and the
-# console refuses it. Paul holds no platform role; the record of the acts keeps who asked and who refused.
-curl.exe -sk -X PUT "$base/api/admin/registry/operators/$paul/roles/super_admin" -H "Authorization: Bearer $admin"
+# A platform role asked for Paul waits (202), and the console refuses it: Paul holds none, and the record of the acts
+# keeps who asked and who refused.
+curl.exe -sk -X PUT "$base/api/admin/registry/operators/$paul/roles/support" -H "Authorization: Bearer $admin"
 #   dotnet run -- validate <act-id> --reject
 curl.exe -sk "$base/api/admin/registry/operators/$paul" -H "Authorization: Bearer $admin"
 curl.exe -sk "$base/api/admin/registry/validations" -H "Authorization: Bearer $admin"
+
+# An operator invited: the invitation waits (202), and its link does not exist yet (412, Act.NotValidated).
+$act = (curl.exe -sk -X POST "$base/api/admin/registry/operators/invitations" -H "Authorization: Bearer $admin" -H "Content-Type: application/json" -d '{"email":"nina@acme.test","roles":["support"],"delivery":"hand"}' | ConvertFrom-Json).actId
+curl.exe -sk -X POST "$base/api/admin/registry/operators/invitations/$act/link" -H "Authorization: Bearer $admin" -w "%{http_code}"
+#   dotnet run -- validate <act-id>
+# Validated, its author collects the token, once (200, then 412). The page creates Nina's account. A link handed over
+# proves no address: Nina signs in, verifies hers on /account/email — the code is in the log —, opens the link again and
+# accepts. Once her second factor is enrolled, she reads the accounts (200), creates no compartment and purges no
+# inventory (403).
+$token = (curl.exe -sk -X POST "$base/api/admin/registry/operators/invitations/$act/link" -H "Authorization: Bearer $admin" | ConvertFrom-Json).token
+Start-Process "$base/invitation?token=$token"
 
 # The role withdrawn: refused at once (403, Access.Denied); the membership withdrawn: nobody there (403, Access.NotMember).
 curl.exe -sk -X DELETE "$base/api/admin/registry/memberships/acme/$paul/roles/storekeeper" -H "Authorization: Bearer $admin"

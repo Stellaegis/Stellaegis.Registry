@@ -51,6 +51,8 @@ internal sealed class TestHost : IDisposable
 
     public ICatalog Catalog => Services.GetRequiredService<ICatalog>();
 
+    public IApplications Applications => Services.GetRequiredService<IApplications>();
+
     public IRoles Roles => Services.GetRequiredService<IRoles>();
 
     public ICompartments Compartments => Services.GetRequiredService<ICompartments>();
@@ -63,11 +65,10 @@ internal sealed class TestHost : IDisposable
 
     public InMemoryRegistryData Data => Services.GetRequiredService<InMemoryRegistryData>();
 
-    /// <summary>The catalogue of the two test modules, the declared roles, the compartment, two users: the state most tests start from.</summary>
+    /// <summary>The base with the two test modules, the declared roles, the compartment, two users: the state most tests start from.</summary>
     public async Task<TestHost> InstalledAsync(CancellationToken ct)
     {
-        await Catalog.RecordAsync([Fixtures.Inventory, Fixtures.Billing, RegistryModule.Declaration], ct);
-        Assert.True((await Roles.DeclareAsync(Fixtures.DeclaredRoles, Fixtures.By, ct)).IsSuccess);
+        Assert.True((await InstallAsync(Fixtures.Installed, ct)).IsSuccess);
         Assert.True((await Compartments.CreateAsync(Fixtures.Acme, "Acme SA", Fixtures.By, ct)).IsSuccess);
         Assert.True((await Users.RecordAsync(Fixtures.Jane, "jane@acme.test", "Jane Admin", Fixtures.By, ct)).IsSuccess);
         Assert.True((await Users.RecordAsync(Fixtures.John, "john@acme.test", "John Doe", Fixtures.By, ct)).IsSuccess);
@@ -75,6 +76,10 @@ internal sealed class TestHost : IDisposable
         Events.Events.Clear();
         return this;
     }
+
+    /// <summary>Installs <paramref name="manifest"/> as an installation does.</summary>
+    public Task<Result<ApplicationChange>> InstallAsync(ApplicationManifest manifest, CancellationToken ct)
+        => Applications.InstallAsync(manifest, Fixtures.By, cancellationToken: ct);
 
     public void Dispose()
     {
@@ -116,6 +121,28 @@ internal static class Fixtures
     public static readonly RoleDeclaration SuperAdmin = new("super_admin", RoleScope.Platform, RoleCategory.Administration, "Platform administrator", [ItemsPurge, RegistryOperations.CompartmentsCreate],
         AssignableRoles.Every(CompartmentRoleSelector.All, allPlatform: true));
     public static readonly IReadOnlyList<RoleDeclaration> DeclaredRoles = [Reader, Accountant, SuperAdmin];
+
+    /// <summary>
+    /// What most tests install: the base alone, carrying the two test modules with its own, so that its roles keep their
+    /// names. <see cref="ApplicationsTests"/> installs applications beside it.
+    /// </summary>
+    public static readonly ApplicationManifest Installed = OfBase([Inventory, Billing, RegistryModule.Declaration], DeclaredRoles);
+
+    /// <summary>The manifest of the base over <paramref name="modules"/>, with <paramref name="roles"/> in place of the five it provides.</summary>
+    public static ApplicationManifest OfBase(IEnumerable<ModuleDeclaration> modules, params IReadOnlyList<RoleDeclaration> roles)
+        => BaseApplication.Manifest("1.0.0", modules) with { Roles = roles };
+
+    /// <summary>The operation, as the base gives it.</summary>
+    public static Permission On(Operation operation) => Permission.Of(BaseApplication.Code, operation);
+
+    /// <summary>The operation, as the base gives it.</summary>
+    public static Permission On(string operation) => Permission.Parse($"{BaseApplication.Code}:{operation}");
+
+    /// <summary>The operations of the base, as the decision point receives them.</summary>
+    public static IReadOnlyList<string> Base(params string[] operations) => [.. operations.Select(operation => On(operation).ToString())];
+
+    /// <summary>The operations of the role, whatever their application.</summary>
+    public static IEnumerable<string> Operations(this Role role) => role.Permissions.Select(permission => permission.Operation).Order(StringComparer.Ordinal);
 
     /// <summary>The actor of the writes of the tests: the installation of a test, as an installation names itself.</summary>
     public static readonly Actor By = Actor.Job("tests");

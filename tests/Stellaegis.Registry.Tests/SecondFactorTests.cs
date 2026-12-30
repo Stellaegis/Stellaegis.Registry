@@ -19,12 +19,15 @@ public sealed class SecondFactorTests
     private static readonly Operation PayrollRead = new("payroll", "read", OperationKind.Read);
     private static readonly Operation PayrollPay = new("payroll", "pay", OperationKind.Write, requiresSecondFactor: true);
 
+    private static readonly ApplicationManifest WithPayroll = OfBase(
+        [Inventory, Billing, RegistryModule.Declaration, ModuleDeclaration.Compartmented<PayrollModule>().WithOperations(PayrollRead, PayrollPay)], DeclaredRoles);
+
     private static async Task<TestHost> PayrollAsync()
     {
         var host = await new TestHost().InstalledAsync(Ct);
-        await host.Catalog.RecordAsync([ModuleDeclaration.Compartmented<PayrollModule>().WithOperations(PayrollRead, PayrollPay)], Ct);
+        Assert.True((await host.InstallAsync(WithPayroll, Ct)).IsSuccess);
         Assert.True((await host.Roles.CreateAsync("payroll", RoleScope.Compartment,
-            new RoleDefinition(RoleCategory.Business, "Payroll", [PayrollRead.Identity, PayrollPay.Identity, ItemsRead.Identity]), By, Ct)).IsSuccess);
+            new RoleDefinition(RoleCategory.Business, "Payroll", [On(PayrollRead), On(PayrollPay), On(ItemsRead)]), By, Ct)).IsSuccess);
         Assert.True((await host.Memberships.AddAsync(Jane, Acme, By, Ct)).IsSuccess);
         host.Sink.Clear();
         return host;
@@ -39,8 +42,8 @@ public sealed class SecondFactorTests
         Assert.True((await host.Memberships.AssignRoleAsync(Jane, Acme, "reader", By, Ct)).IsSuccess);   // items.read again, by another role
 
         var grants = host.Sink.Last(RightsSinkCallKind.ReplaceUserGrants)!;
-        Assert.Equal(["invoices.read", "items.read", "payroll.pay", "payroll.read"], grants.Values);
-        Assert.Equal(["payroll.pay"], grants.SecondFactor);
+        Assert.Equal(Base("invoices.read", "items.read", "payroll.pay", "payroll.read"), grants.Values);
+        Assert.Equal(Base("payroll.pay"), grants.SecondFactor);
         Assert.True((await host.Catalog.ListAsync(Ct)).Single(entry => entry.Operation == "payroll.pay").RequiresSecondFactor);
     }
 
@@ -50,13 +53,15 @@ public sealed class SecondFactorTests
         using var host = await PayrollAsync();
         Assert.True((await host.Memberships.AssignRoleAsync(Jane, Acme, "payroll", By, Ct)).IsSuccess);
 
-        Assert.Equal(RegistryErrors.CatalogInstallationOnlyCode, (await host.Catalog.RequireSecondFactorAsync(["payroll.read"], Actor.Parse(John), Ct)).Error!.Code);
-        Assert.Equal(RegistryErrors.UnknownOperationCode, (await host.Catalog.RequireSecondFactorAsync(["payroll.nothing"], By, Ct)).Error!.Code);
-        Assert.True((await host.Catalog.RequireSecondFactorAsync(["payroll.read"], By, Ct)).IsSuccess);
-        await host.Catalog.RecordAsync([ModuleDeclaration.Compartmented<PayrollModule>().WithOperations(PayrollRead, PayrollPay)], Ct);
+        Assert.Equal(RegistryErrors.CatalogInstallationOnlyCode, (await host.Catalog.RequireSecondFactorAsync([On("payroll.read")], Actor.Parse(John), Ct)).Error!.Code);
+        Assert.Equal(RegistryErrors.UnknownOperationCode, (await host.Catalog.RequireSecondFactorAsync([On("payroll.nothing")], By, Ct)).Error!.Code);
+        host.Sink.Clear();
+        Assert.True((await host.Catalog.RequireSecondFactorAsync([On("payroll.read")], By, Ct)).IsSuccess);
+        Assert.Equal(Base("payroll.pay", "payroll.read"), host.Sink.Last(RightsSinkCallKind.ReplaceUserGrants)!.SecondFactor);   // whoever holds it, at once
+        Assert.True((await host.InstallAsync(WithPayroll with { Version = "1.0.1" }, Ct)).IsSuccess);
 
         Assert.True((await host.Memberships.AssignRoleAsync(Jane, Acme, "reader", By, Ct)).IsSuccess);
-        Assert.Equal(["payroll.pay", "payroll.read"], host.Sink.Last(RightsSinkCallKind.ReplaceUserGrants)!.SecondFactor);
+        Assert.Equal(Base("payroll.pay", "payroll.read"), host.Sink.Last(RightsSinkCallKind.ReplaceUserGrants)!.SecondFactor);
     }
 
     [Fact]

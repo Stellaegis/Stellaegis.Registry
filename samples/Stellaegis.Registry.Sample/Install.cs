@@ -23,8 +23,8 @@ namespace Stellaegis.Registry.Sample;
 ///   <item>the four schemas — <c>ident</c>, <c>oidc</c>, <c>authz</c>, <c>reg</c> — installed by the life cycle of
 ///   Primitives under the administration connection: one database, four schemas, one role, the example sharing
 ///   the instance, a deployment splitting them by configuration alone;</item>
-///   <item>the catalogue of the registry recorded from what the modules declare, and the roles the application
-///   declares re-applied;</item>
+///   <item>the two applications this host serves installed from their manifests, the base then the inventory: the
+///   operations of each in the catalogue, its roles, what it gives the owner of a compartment;</item>
 ///   <item>the first administrator, created in Identity without a password — whose identifier comes back —, and
 ///   recorded in the registry;</item>
 ///   <item>the compartment of the company, created with the administrator seated as its owner, in one gesture — the
@@ -46,9 +46,6 @@ public static class Install
 {
     /// <summary>The actor of the installation, which every row it writes names.</summary>
     public static readonly Actor Installer = Actor.Job("install");
-
-    /// <summary>The native client of the desktop application: public, authorization code with PKCE, back on the loopback whatever its port.</summary>
-    public const string DesktopClientId = "desktop";
 
     public static async Task<int> RunAsync(string[] args)
     {
@@ -126,17 +123,23 @@ public static class Install
         await using var scope = provider.CreateAsyncScope();
         var modules = provider.GetStellaegisModules();
 
-        // 3. The catalogue: every operation every module declares — the registry's own, the accounts', the issuer's,
-        //    Access's, the inventory's — and the roles the application declares over it.
-        var catalogue = await scope.ServiceProvider.GetRequiredService<ICatalog>().RecordAsync(modules);
-        Console.WriteLine($"Catalogue: {catalogue.Count} operations from {modules.Count} modules ({string.Join(", ", modules.Select(m => m.Name))}).");
-        var declared = await scope.ServiceProvider.GetRequiredService<IRoles>().DeclareAsync(SampleRoles.Declarations(modules), Installer);
-        if (declared.IsFailure)
+        // 3. The two applications this host serves, each from its manifest: its operations in the catalogue, its roles,
+        //    what it gives the owner of a compartment. What each version changes is said; the same version again changes
+        //    nothing. The rights of everyone are then handed to Access once more: an Access that starts empty, or that an
+        //    update emptied, receives them here.
+        var applications = scope.ServiceProvider.GetRequiredService<IApplications>();
+        foreach (var manifest in new[] { SampleApplications.BaseManifest(modules), SampleApplications.InventoryManifest })
         {
-            Console.Error.WriteLine($"The roles were not declared: {declared.Error}");
-            return 1;
+            var installed = await applications.InstallAsync(manifest, Installer);
+            if (installed.IsFailure)
+            {
+                Console.Error.WriteLine($"The application {manifest.Code} was not installed: {installed.Error}");
+                return 1;
+            }
+            Describe(installed.Value);
         }
-        Console.WriteLine($"Roles declared: {RegistryRoles.Owner}, {SampleRoles.TenantAdministrator}, {SampleRoles.ShopManager}, {SampleRoles.Operator} in the compartments; {SampleRoles.SuperAdmin} on the platform.");
+        var people = await scope.ServiceProvider.GetRequiredService<IRightsProjection>().ProjectAllAsync();
+        Console.WriteLine($"Rights projected into Access: {people} user(s).");
 
         // 4. The first administrator, without a password: created in Identity, whose identifier comes back, and
         //    recorded in the registry. Its activation link is handed to the installer, at the end.
@@ -203,17 +206,22 @@ public static class Install
         else
             Console.WriteLine($"Compartment {SampleFrame.Company} exists already, owned by {found.Value.Owner}.");
 
-        // 6. The administrator of the platform: applied at once, the installation being the one actor whose platform
-        //    roles wait for no validation. The grant goes through the sink into Access.
-        var assigned = await scope.ServiceProvider.GetRequiredService<IOperators>().AssignAsync(subject, SampleRoles.SuperAdmin, Installer);
-        if (assigned.IsFailure)
+        // 6. The administrator of the platform: the base to administer, and the inventory, whose operations no role of the
+        //    base holds. Applied at once, the installation being the one actor whose platform roles wait for no validation.
+        //    Each grant goes through the sink into Access.
+        string[] platform = [PlatformRoles.SuperAdmin, SampleApplications.InventoryManifest.RoleNameOf(InventoryRoles.PlatformManager)];
+        foreach (var platformRole in platform)
         {
-            Console.Error.WriteLine($"The administrator's platform role was not recorded: {assigned.Error}");
-            return 1;
+            var assigned = await scope.ServiceProvider.GetRequiredService<IOperators>().AssignAsync(subject, platformRole, Installer);
+            if (assigned.IsFailure)
+            {
+                Console.Error.WriteLine($"The administrator's platform role {platformRole} was not recorded: {assigned.Error}");
+                return 1;
+            }
         }
-        Console.WriteLine($"Administrator recorded in the registry: {RegistryRoles.Owner} of {SampleFrame.Company}, {SampleRoles.SuperAdmin} on the platform — projected into Access.");
+        Console.WriteLine($"Administrator recorded in the registry: {RegistryRoles.Owner} of {SampleFrame.Company}, {string.Join(" and ", platform)} on the platform — projected into Access.");
 
-        // 7. The clients of the issuer: the native client of the desktop, and the credentials of the inventory
+        // 7. The clients of the issuer: the desktop program the inventory declares, and the credentials of the inventory
         //    module — a service calling the API in its own name would use them; the secret generated is shown
         //    once, then the configuration's is re-applied so that a service's configuration can name the same.
         var catalog = scope.ServiceProvider.GetRequiredService<IssuerCatalog>();
@@ -231,17 +239,19 @@ public static class Install
         if ((await catalog.GetScopeAsync(IssuerModule.Name)).IsFailure)
             await catalog.CreateScopeAsync(new ScopeDefinition(IssuerModule.Name, Description: "Reading the issuer: the revoked tokens, the scopes."));
 
-        var desktopDefinition = new ClientDefinition(DesktopClientId, "The desktop application", ClientKind.Native, Scopes: ["email", "profile", InventoryModule.Name, IssuerModule.Name]);
-        var desktop = (await catalog.GetClientAsync(DesktopClientId)).IsFailure
+        // The manifest names the program; its redirect addresses are this deployment's, in its configuration.
+        var declared = SampleApplications.InventoryManifest.Clients.Single();
+        var desktopDefinition = new ClientDefinition(declared.Id, declared.Name, ClientKind.Native, Scopes: ["email", "profile", InventoryModule.Name, IssuerModule.Name]);
+        var desktop = (await catalog.GetClientAsync(declared.Id)).IsFailure
             ? await catalog.CreateClientAsync(desktopDefinition)
             : await catalog.UpdateClientAsync(desktopDefinition);
         if (desktop.IsFailure)
         {
-            Console.Error.WriteLine($"The client {DesktopClientId} was not declared: {desktop.Error}");
+            Console.Error.WriteLine($"The client {declared.Id} was not declared: {desktop.Error}");
             return 1;
         }
         var applied2 = await catalog.ApplyConfiguredClientsAsync();
-        Console.WriteLine($"Client {DesktopClientId} declared: native, authorization code with PKCE, redirect URIs {string.Join(", ", desktop.Value.Client.RedirectUris)}. Configuration applied to: {string.Join(", ", applied2)}.");
+        Console.WriteLine($"Client {declared.Id} declared: native, authorization code with PKCE, redirect URIs {string.Join(", ", desktop.Value.Client.RedirectUris)}. Configuration applied to: {string.Join(", ", applied2)}.");
 
         if (token is not null)
         {
@@ -250,6 +260,24 @@ public static class Install
             Console.WriteLine(IdentityLinks.Of(links, null, IdentityLinks.ActivatePath, token));
         }
         return 0;
+    }
+
+    // What installing the application changed, as an installer reads it.
+    private static void Describe(ApplicationChange change)
+    {
+        if (change.IsEmpty)
+        {
+            Console.WriteLine($"Application {change.Application} {change.To}: in place already.");
+            return;
+        }
+        Console.WriteLine($"Application {change.Application} {change.To} installed{(change.From is null ? "" : $", from {change.From}")}: the rights of {change.People} user(s) recomputed.");
+        foreach (var (what, names) in new[]
+        {
+            ("operations added", change.AddedOperations), ("operations removed", change.RemovedOperations), ("operations changed", change.ChangedOperations),
+            ("roles added", change.AddedRoles), ("roles changed", change.ChangedRoles), ("roles no longer declared", change.ReleasedRoles),
+        })
+            if (names.Count > 0)
+                Console.WriteLine($"  {what}: {(names.Count > 12 ? names.Count.ToString() : string.Join(", ", names))}");
     }
 
     private static string? Argument(string[] args, string name)

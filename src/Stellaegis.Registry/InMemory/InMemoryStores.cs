@@ -10,7 +10,9 @@ public sealed class InMemoryRegistryData
 
     internal ConcurrentDictionary<string, UserRecord> Users { get; } = new(StringComparer.Ordinal);
 
-    internal ConcurrentDictionary<string, CatalogEntry> Catalog { get; } = new(StringComparer.Ordinal);
+    internal ConcurrentDictionary<string, ApplicationRecord> Applications { get; } = new(StringComparer.Ordinal);
+
+    internal ConcurrentDictionary<Permission, CatalogEntry> Catalog { get; } = new();
 
     internal ConcurrentDictionary<string, Role> Roles { get; } = new(StringComparer.Ordinal);
 
@@ -32,6 +34,7 @@ public sealed class InMemoryRegistryData
     {
         Compartments.Clear();
         Users.Clear();
+        Applications.Clear();
         Catalog.Clear();
         Roles.Clear();
         Memberships.Clear();
@@ -159,40 +162,52 @@ internal sealed class InMemoryUserStore(InMemoryRegistryData data) : IUserStore
     }
 }
 
+internal sealed class InMemoryApplicationStore(InMemoryRegistryData data) : IApplicationStore
+{
+    public Task<IReadOnlyList<ApplicationRecord>> ListAsync(CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<ApplicationRecord>>(data.Applications.Values.OrderBy(application => application.Code, StringComparer.Ordinal).ToList());
+
+    public Task SaveAsync(ApplicationRecord application, CancellationToken cancellationToken = default)
+    {
+        data.Applications[application.Code] = application;
+        return Task.CompletedTask;
+    }
+}
+
 internal sealed class InMemoryCatalogStore(InMemoryRegistryData data) : ICatalogStore
 {
     public Task<IReadOnlyList<CatalogEntry>> ListAsync(CancellationToken cancellationToken = default)
-        => Task.FromResult<IReadOnlyList<CatalogEntry>>(data.Catalog.Values.OrderBy(e => e.Module, StringComparer.Ordinal).ThenBy(e => e.Operation, StringComparer.Ordinal).ToList());
+        => Task.FromResult<IReadOnlyList<CatalogEntry>>(data.Catalog.Values.OrderBy(e => e.Application, StringComparer.Ordinal).ThenBy(e => e.Module, StringComparer.Ordinal).ThenBy(e => e.Operation, StringComparer.Ordinal).ToList());
 
     public Task SaveAsync(IReadOnlyCollection<CatalogEntry> entries, CancellationToken cancellationToken = default)
     {
         // A recording never unsets what the installation hardened.
         foreach (var entry in entries)
-            data.Catalog.AddOrUpdate(entry.Operation, entry with { HardenedSecondFactor = false }, (_, existing) => entry with { HardenedSecondFactor = existing.HardenedSecondFactor });
+            data.Catalog.AddOrUpdate(entry.Permission, entry with { HardenedSecondFactor = false }, (_, existing) => entry with { HardenedSecondFactor = existing.HardenedSecondFactor });
         return Task.CompletedTask;
     }
 
-    public Task HardenAsync(IReadOnlyCollection<string> operations, CancellationToken cancellationToken = default)
+    public Task HardenAsync(IReadOnlyCollection<Permission> permissions, CancellationToken cancellationToken = default)
     {
-        foreach (var operation in operations)
-            if (data.Catalog.TryGetValue(operation, out var entry))
-                data.Catalog[operation] = entry with { HardenedSecondFactor = true };
+        foreach (var permission in permissions)
+            if (data.Catalog.TryGetValue(permission, out var entry))
+                data.Catalog[permission] = entry with { HardenedSecondFactor = true };
         return Task.CompletedTask;
     }
 
-    public Task<IReadOnlyList<string>> RetireAsync(IReadOnlyCollection<string> operations, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<string>> RetireAsync(IReadOnlyCollection<Permission> permissions, CancellationToken cancellationToken = default)
     {
-        var retired = operations.ToHashSet(StringComparer.Ordinal);
+        var retired = permissions.ToHashSet();
         var touched = new List<string>();
         foreach (var (name, role) in data.Roles)
         {
-            if (!role.Operations.Any(retired.Contains))
+            if (!role.Permissions.Any(retired.Contains))
                 continue;
-            data.Roles[name] = role with { Operations = role.Operations.Where(operation => !retired.Contains(operation)).ToList() };
+            data.Roles[name] = role with { Permissions = role.Permissions.Where(permission => !retired.Contains(permission)).ToList() };
             touched.Add(name);
         }
-        foreach (var operation in retired)
-            data.Catalog.TryRemove(operation, out _);
+        foreach (var permission in retired)
+            data.Catalog.TryRemove(permission, out _);
         return Task.FromResult<IReadOnlyList<string>>(touched.Order(StringComparer.Ordinal).ToList());
     }
 }
@@ -207,7 +222,7 @@ internal sealed class InMemoryRoleStore(InMemoryRegistryData data) : IRoleStore
 
     public Task SaveAsync(Role role, CancellationToken cancellationToken = default)
     {
-        data.Roles[role.Name] = role with { Operations = role.Operations.Order(StringComparer.Ordinal).ToList() };
+        data.Roles[role.Name] = role with { Permissions = role.Permissions.OrderBy(permission => permission.ToString(), StringComparer.Ordinal).ToList() };
         return Task.CompletedTask;
     }
 
@@ -326,7 +341,7 @@ internal sealed class InMemoryInvitationStore(InMemoryRegistryData data) : IInvi
     public Task<Invitation?> GetByHashAsync(string tokenHash, CancellationToken cancellationToken = default)
         => Task.FromResult(data.Invitations.Values.FirstOrDefault(invitation => invitation.TokenHash == tokenHash));
 
-    public Task<IReadOnlyList<Invitation>> ListByCompartmentAsync(Compartment compartment, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<Invitation>> ListByCompartmentAsync(Compartment? compartment, CancellationToken cancellationToken = default)
         => Task.FromResult<IReadOnlyList<Invitation>>(data.Invitations.Values.Where(invitation => invitation.Compartment == compartment)
             .OrderByDescending(invitation => invitation.Issued.At).ToList());
 
@@ -369,11 +384,11 @@ internal sealed class InMemoryInvitationStore(InMemoryRegistryData data) : IInvi
 
 internal sealed class InMemoryPendingActStore(InMemoryRegistryData data) : IPendingActStore
 {
-    public Task<bool> TryConsumeAsync(Guid actId, string subject, Actor proposedBy, DateTimeOffset now, CancellationToken cancellationToken = default)
+    public Task<bool> TryConsumeAsync(Guid actId, PendingActKind kind, string? subject, Actor proposedBy, DateTimeOffset now, CancellationToken cancellationToken = default)
     {
         lock (data.Acts)
         {
-            if (!data.Acts.TryGetValue(actId, out var act) || act.Kind != PendingActKind.HandDelivery || act.Subject != subject
+            if (!data.Acts.TryGetValue(actId, out var act) || act.Kind != kind || act.Subject != subject
                 || act.Proposed.By != proposedBy || act.Validated is null || act.ConsumedAt is not null || now >= act.ExpiresAt)
                 return Task.FromResult(false);
             data.Acts[actId] = act with { ConsumedAt = now };
@@ -392,6 +407,17 @@ internal sealed class InMemoryPendingActStore(InMemoryRegistryData data) : IPend
 
     public Task<IReadOnlyList<PendingAct>> ListAsync(CancellationToken cancellationToken = default)
         => Task.FromResult<IReadOnlyList<PendingAct>>(data.Acts.Values.OrderByDescending(act => act.Proposed.At).ToList());
+
+    public Task<int> DeleteInvitationsBeforeAsync(DateTimeOffset before, CancellationToken cancellationToken = default)
+    {
+        lock (data.Acts)
+        {
+            var dead = data.Acts.Values.Where(act => act.Kind == PendingActKind.OperatorInvitation && act.ExpiresAt < before).Select(act => act.ActId).ToList();
+            foreach (var id in dead)
+                data.Acts.TryRemove(id, out _);
+            return Task.FromResult(dead.Count);
+        }
+    }
 
     public Task<bool> MarkValidatedAsync(Guid actId, Stamp validated, CancellationToken cancellationToken = default)
         => Close(actId, act => act with { Validated = validated });
