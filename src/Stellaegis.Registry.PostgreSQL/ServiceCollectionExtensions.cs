@@ -48,6 +48,7 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<PostgreSqlRegistryStore>();
         services.TryAddSingleton<ICompartmentStore>(provider => provider.GetRequiredService<PostgreSqlRegistryStore>());
         services.TryAddSingleton<IUserStore>(provider => provider.GetRequiredService<PostgreSqlRegistryStore>());
+        services.TryAddSingleton<IRegistrySearchStore>(provider => provider.GetRequiredService<PostgreSqlRegistryStore>());
         services.TryAddSingleton<IApplicationStore>(provider => provider.GetRequiredService<PostgreSqlRegistryStore>());
         services.TryAddSingleton<ICatalogStore>(provider => provider.GetRequiredService<PostgreSqlRegistryStore>());
         services.TryAddSingleton<IRoleStore>(provider => provider.GetRequiredService<PostgreSqlRegistryStore>());

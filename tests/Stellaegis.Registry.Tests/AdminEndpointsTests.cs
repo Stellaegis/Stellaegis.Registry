@@ -257,6 +257,38 @@ public sealed class AdminEndpointsTests
     }
 
     [Fact]
+    public async Task The_lists_are_read_a_page_at_a_time_and_searched_each_under_its_own_operation()
+    {
+        await using var app = await StartAsync(MapPerOperation);
+        using (var scope = app.Services.CreateScope())
+            Assert.True((await scope.ServiceProvider.GetRequiredService<IOperators>().AssignAsync(John, "super_admin", By, Ct)).IsSuccess);
+        var client = app.ClientAs(John, Everything);
+        const string search = "/api/admin/registry/search";
+        Assert.Equal(HttpStatusCode.NoContent, (await client.PutAsync($"/api/admin/registry/memberships/acme/{Jane}", null, Ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await client.PutAsync($"/api/admin/registry/memberships/acme/{Jane}/roles/accountant", null, Ct)).StatusCode);
+
+        var first = (await client.GetFromJsonAsync<UserPage>($"{search}/users?take=1", Ct))!;
+        Assert.Equal(("Jane Admin", 2), (Assert.Single(first.Users).DisplayName, first.TotalCount));
+        var second = (await client.GetFromJsonAsync<UserPage>($"{search}/users?take=1&continuationToken={first.ContinuationToken}", Ct))!;
+        Assert.Equal(("John Doe", null), (Assert.Single(second.Users).DisplayName, second.ContinuationToken));
+
+        Assert.Equal("acme", Assert.Single((await client.GetFromJsonAsync<CompartmentPage>($"{search}/compartments?search=ac", Ct))!.Compartments).Compartment);
+        var member = Assert.Single((await client.GetFromJsonAsync<MemberPage>($"{search}/members/acme?search=adm", Ct))!.Members);
+        Assert.Equal((Jane, "jane@acme.test", "active", "accountant"), (member.Subject, member.Email, member.Status, Assert.Single(member.Roles)));
+        var found = await client.PostAsJsonAsync($"{search}/compartments/lookup", new LookupCompartmentsRequest(["acme", "nowhere"]), Ct);
+        Assert.Equal("Acme SA", Assert.Single((await found.Content.ReadFromJsonAsync<CompartmentSummary[]>(Ct))!).DisplayName);
+
+        Assert.Equal("Page.Invalid", await (await client.GetAsync($"{search}/users?take=0", Ct)).CodeOfAsync(Ct));
+        Assert.Equal("Registry.Invalid", await (await client.PostAsJsonAsync($"{search}/compartments/lookup", new LookupCompartmentsRequest(["No!"]), Ct)).CodeOfAsync(Ct));
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync($"{search}/members/nowhere", Ct)).StatusCode);
+        foreach (var (path, operation) in new[] { ("compartments", RegistryOperations.CompartmentsRead), ("users", RegistryOperations.DirectoryRead), ("members/acme", RegistryOperations.MembershipsRead) })
+        {
+            Assert.Equal(HttpStatusCode.OK, (await app.ClientAs("reader", operation.ToString()).GetAsync($"{search}/{path}", Ct)).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await app.ClientAs("reader", [.. Everything.Except([operation.ToString()])]).GetAsync($"{search}/{path}", Ct)).StatusCode);
+        }
+    }
+
+    [Fact]
     public async Task A_caller_with_the_reads_only_is_refused_the_writes_and_an_unauthenticated_one_challenged()
     {
         await using var app = await StartAsync(MapPerOperation);

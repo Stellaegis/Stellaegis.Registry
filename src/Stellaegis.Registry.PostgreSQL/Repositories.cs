@@ -138,6 +138,16 @@ internal sealed class CompartmentRepository(NpgsqlConnection connection, Func<Np
         return compartments;
     }
 
+    public async Task<CompartmentRecord?> FindOwnedAsync(string subject, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            $"select {Columns}, owner_subject from reg.compartments where owner_subject = @subject order by compartment limit 1",
+            connection, transaction());
+        command.Parameters.Add("subject", NpgsqlDbType.Text).Value = subject;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        return await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ? Read(reader) : null;
+    }
+
     public async Task UpsertAsync(CompartmentRecord compartment, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(
@@ -279,7 +289,7 @@ internal sealed class CompartmentRepository(NpgsqlConnection connection, Func<Np
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private static CompartmentRecord Read(NpgsqlDataReader row)
+    internal static CompartmentRecord Read(NpgsqlDataReader row)
         => new(Compartment.Parse(row.GetString("compartment")), row.GetString("display_name"), Names.CompartmentStatusOf(row.GetString("status")),
             Names.AuditOf(row), row.IsDBNull("owner_subject") ? null : row.GetString("owner_subject"));
 }
@@ -343,7 +353,7 @@ internal sealed class UserRepository(NpgsqlConnection connection, Func<NpgsqlTra
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private static UserRecord Read(NpgsqlDataReader row)
+    internal static UserRecord Read(NpgsqlDataReader row)
         => new(row.GetString("subject"), row.GetString("email"), row.GetString("display_name"), Names.UserStatusOf(row.GetString("status")),
             Names.AuditOf(row));
 }

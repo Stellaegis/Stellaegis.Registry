@@ -39,6 +39,8 @@ namespace Stellaegis.Registry.AspNetCore;
 ///   <item><c>POST registry/roles</c> (201) — <c>roles.create</c>; <c>PUT registry/roles/{role}</c> — <c>roles.define</c>; <c>DELETE registry/roles/{role}</c> — <c>roles.delete</c>; a declared role is changed, never deleted</item>
 ///   <item><c>GET registry/memberships/compartments/{compartment}</c>, <c>GET registry/memberships/users/{subject}</c> — <c>memberships.read</c></item>
 ///   <item><c>PUT registry/memberships/{compartment}/{subject}</c> — <c>memberships.add</c>; <c>DELETE …</c> — <c>memberships.remove</c>; <c>PUT …/roles/{role}</c> — <c>memberships.grant</c>; <c>DELETE …/roles/{role}</c> — <c>memberships.revoke</c></item>
+///   <item><c>GET registry/search/compartments?search=&amp;continuationToken=&amp;take=</c> — a page of the compartments, or of those found, <c>compartments.read</c>; <c>GET registry/search/users</c>, the same of the users — <c>directory.read</c>; <c>GET registry/search/members/{compartment}</c>, the same of its members, with who they are — <c>memberships.read</c></item>
+///   <item><c>POST registry/search/compartments/lookup</c> — the compartments with those names, <c>compartments.read</c></item>
 ///   <item><c>GET registry/operators</c>, <c>GET registry/operators/{subject}</c> — <c>operators.read</c></item>
 ///   <item><c>PUT registry/operators/{subject}/roles/{role}</c> (202, an act to validate; 204 for the installation) — <c>operators.grant</c>; <c>DELETE …</c> — <c>operators.revoke</c></item>
 ///   <item><c>GET registry/validations</c> — <c>operators.read</c>; <c>POST registry/validations/{id}/validate</c>, <c>…/reject</c> — <c>validations.decide</c>, never one's own act</item>
@@ -101,6 +103,7 @@ public static class RegistryAdminEndpoints
         MapCatalog(group.MapGroup("/catalog").LoadsNoResource());
         MapRoles(group.MapGroup("/roles").LoadsNoResource());
         MapMemberships(group.MapGroup("/memberships").LoadsNoResource());
+        MapSearch(group.MapGroup("/search").LoadsNoResource());
         MapOperators(group.MapGroup("/operators").LoadsNoResource());
         MapValidations(group.MapGroup("/validations").LoadsNoResource());
         return group;
@@ -522,6 +525,46 @@ public static class RegistryAdminEndpoints
             })
             .WithMetadata(RegistryOperations.MembershipsRevoke)
             .Produces(StatusCodes.Status204NoContent)
+            .ProducesProblem(StatusCodes.Status404NotFound);
+    }
+
+    // Under a segment of their own: "search" and "lookup" are names a compartment may have.
+    private static void MapSearch(RouteGroupBuilder search)
+    {
+        search.MapGet("/compartments", async (IRegistrySearch service, CancellationToken ct, string? search = null, string? continuationToken = null, int take = 50) =>
+                Summary(await service.CompartmentsAsync(search, continuationToken, take, ct), CompartmentPage.Of))
+            .WithMetadata(RegistryOperations.CompartmentsRead)
+            .Produces<CompartmentPage>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status400BadRequest);
+
+        search.MapPost("/compartments/lookup", async (LookupCompartmentsRequest request, IRegistrySearch service, CancellationToken ct) =>
+            {
+                var names = new List<Compartment>();
+                foreach (var name in request?.Compartments ?? [])
+                {
+                    if (!Compartment.TryParse(name, out var parsed))
+                        return NotACompartment(name);
+                    names.Add(parsed);
+                }
+                return Summary(await service.LookupCompartmentsAsync(names, ct), found => found.Select(CompartmentSummary.Of).ToArray());
+            })
+            .WithMetadata(RegistryOperations.CompartmentsRead)
+            .Produces<CompartmentSummary[]>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status400BadRequest);
+
+        search.MapGet("/users", async (IRegistrySearch service, CancellationToken ct, string? search = null, string? continuationToken = null, int take = 50) =>
+                Summary(await service.UsersAsync(search, continuationToken, take, ct), UserPage.Of))
+            .WithMetadata(RegistryOperations.DirectoryRead)
+            .Produces<UserPage>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status400BadRequest);
+
+        search.MapGet("/members/{compartment}", async (string compartment, IRegistrySearch service, CancellationToken ct, string? search = null, string? continuationToken = null, int take = 50) =>
+                Compartment.TryParse(compartment, out var parsed)
+                    ? Summary(await service.MembersAsync(parsed, search, continuationToken, take, ct), MemberPage.Of)
+                    : NotACompartment(compartment))
+            .WithMetadata(RegistryOperations.MembershipsRead)
+            .Produces<MemberPage>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status404NotFound);
     }
 

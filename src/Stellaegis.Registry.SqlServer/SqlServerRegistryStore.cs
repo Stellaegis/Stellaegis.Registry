@@ -14,7 +14,7 @@ namespace Stellaegis.Registry.SqlServer;
 /// none is shared between two.
 /// </summary>
 internal sealed class SqlServerRegistryStore
-    : ICompartmentStore, IUserStore, IApplicationStore, ICatalogStore, IRoleStore, IMembershipStore, IOperatorStore, IInvitationStore, IPendingActStore
+    : ICompartmentStore, IUserStore, IApplicationStore, ICatalogStore, IRoleStore, IMembershipStore, IOperatorStore, IInvitationStore, IPendingActStore, IRegistrySearchStore
 {
     private readonly Func<CancellationToken, Task<DbConnection>> _open;
     private readonly AdoUnitOfWorkFactory<RegistryDatabase> _units;
@@ -32,6 +32,7 @@ internal sealed class SqlServerRegistryStore
         _open = Guard.NotNull(open);
         var registry = new RepositoryRegistry<RegistryDatabase>()
             .Add<CompartmentRepository>((connection, transaction) => new CompartmentRepository((SqlConnection)connection, () => (SqlTransaction?)transaction()))
+            .Add<SearchRepository>((connection, transaction) => new SearchRepository((SqlConnection)connection, () => (SqlTransaction?)transaction()))
             .Add<UserRepository>((connection, transaction) => new UserRepository((SqlConnection)connection, () => (SqlTransaction?)transaction()))
             .Add<ApplicationRepository>((connection, transaction) => new ApplicationRepository((SqlConnection)connection, () => (SqlTransaction?)transaction()))
             .Add<CatalogRepository>((connection, transaction) => new CatalogRepository((SqlConnection)connection, () => (SqlTransaction?)transaction()))
@@ -83,11 +84,20 @@ internal sealed class SqlServerRegistryStore
         return await uow.Repo<CompartmentRepository>().ListAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    async Task<CompartmentRecord?> ICompartmentStore.FindOwnedAsync(string subject, CancellationToken cancellationToken)
+    {
+        Guard.NotWhiteSpace(subject);
+        await using var uow = await _units.OpenAsync(cancellationToken).ConfigureAwait(false);
+        return await uow.Repo<CompartmentRepository>().FindOwnedAsync(subject, cancellationToken).ConfigureAwait(false);
+    }
+
     async Task ICompartmentStore.SaveAsync(CompartmentRecord compartment, CancellationToken cancellationToken)
     {
         Guard.NotNull(compartment);
-        await using var uow = await _units.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await using var uow = await _units.OpenAndBeginAsync(cancellationToken).ConfigureAwait(false);
         await uow.Repo<CompartmentRepository>().UpsertAsync(compartment, cancellationToken).ConfigureAwait(false);
+        await uow.Repo<SearchRepository>().ReplaceCompartmentTermsAsync(compartment, cancellationToken).ConfigureAwait(false);
+        await uow.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     // The ownership changes in one transaction: the owner, the membership and the roles together, or nothing.
@@ -231,6 +241,56 @@ internal sealed class SqlServerRegistryStore
         return await uow.Repo<UserRepository>().FindByEmailAsync(email, cancellationToken).ConfigureAwait(false);
     }
 
+    // ── Lists by page, and their search ──────────────────────────────────────
+
+    async Task<int> IRegistrySearchStore.CountCompartmentsAsync(CancellationToken cancellationToken)
+    {
+        await using var uow = await _units.OpenAsync(cancellationToken).ConfigureAwait(false);
+        return await uow.Repo<SearchRepository>().CountCompartmentsAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    async Task<IReadOnlyList<SearchMatch<CompartmentRecord>>> IRegistrySearchStore.ReadCompartmentsAsync(IReadOnlyList<string> prefixes, SearchCursor? after, int limit, CancellationToken cancellationToken)
+    {
+        Guard.NotNull(prefixes);
+        await using var uow = await _units.OpenAsync(cancellationToken).ConfigureAwait(false);
+        return await uow.Repo<SearchRepository>().ReadCompartmentsAsync(prefixes, after, limit, cancellationToken).ConfigureAwait(false);
+    }
+
+    async Task<IReadOnlyList<CompartmentRecord>> IRegistrySearchStore.LookupCompartmentsAsync(IReadOnlyCollection<Compartment> compartments, CancellationToken cancellationToken)
+    {
+        Guard.NotNull(compartments);
+        await using var uow = await _units.OpenAsync(cancellationToken).ConfigureAwait(false);
+        return await uow.Repo<SearchRepository>().LookupCompartmentsAsync(compartments.Select(compartment => compartment.Value).ToList(), cancellationToken).ConfigureAwait(false);
+    }
+
+    async Task<int> IRegistrySearchStore.CountUsersAsync(CancellationToken cancellationToken)
+    {
+        await using var uow = await _units.OpenAsync(cancellationToken).ConfigureAwait(false);
+        return await uow.Repo<SearchRepository>().CountUsersAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    async Task<IReadOnlyList<SearchMatch<UserRecord>>> IRegistrySearchStore.ReadUsersAsync(IReadOnlyList<string> prefixes, SearchCursor? after, int limit, CancellationToken cancellationToken)
+    {
+        Guard.NotNull(prefixes);
+        await using var uow = await _units.OpenAsync(cancellationToken).ConfigureAwait(false);
+        return await uow.Repo<SearchRepository>().ReadUsersAsync(prefixes, after, limit, cancellationToken).ConfigureAwait(false);
+    }
+
+    async Task<int> IRegistrySearchStore.CountMembersAsync(Compartment compartment, CancellationToken cancellationToken)
+    {
+        Guard.NotNull(compartment);
+        await using var uow = await _units.OpenAsync(cancellationToken).ConfigureAwait(false);
+        return await uow.Repo<SearchRepository>().CountMembersAsync(compartment.Value, cancellationToken).ConfigureAwait(false);
+    }
+
+    async Task<IReadOnlyList<SearchMatch<MemberRecord>>> IRegistrySearchStore.ReadMembersAsync(Compartment compartment, IReadOnlyList<string> prefixes, SearchCursor? after, int limit, CancellationToken cancellationToken)
+    {
+        Guard.NotNull(compartment);
+        Guard.NotNull(prefixes);
+        await using var uow = await _units.OpenAsync(cancellationToken).ConfigureAwait(false);
+        return await uow.Repo<SearchRepository>().ReadMembersAsync(compartment, prefixes, after, limit, cancellationToken).ConfigureAwait(false);
+    }
+
     // ── Invitations ──────────────────────────────────────────────────────────
 
     async Task IInvitationStore.InsertAsync(Invitation invitation, CancellationToken cancellationToken)
@@ -281,8 +341,10 @@ internal sealed class SqlServerRegistryStore
     async Task IUserStore.SaveAsync(UserRecord user, CancellationToken cancellationToken)
     {
         Guard.NotNull(user);
-        await using var uow = await _units.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await using var uow = await _units.OpenAndBeginAsync(cancellationToken).ConfigureAwait(false);
         await uow.Repo<UserRepository>().UpsertAsync(user, cancellationToken).ConfigureAwait(false);
+        await uow.Repo<SearchRepository>().ReplaceUserTermsAsync(user, cancellationToken).ConfigureAwait(false);
+        await uow.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     // ── Applications ─────────────────────────────────────────────────────────

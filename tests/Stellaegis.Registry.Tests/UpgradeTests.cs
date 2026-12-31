@@ -12,7 +12,7 @@ using SqlServerDatabase = Stellaegis.Registry.SqlServer.RegistryDatabase;
 namespace Stellaegis.Registry.Tests;
 
 /// <summary>
-/// A database installed by an earlier version — Registry 6, the script 0001 alone; Registry 7, two scripts; Registry 8.0, three — takes those
+/// A database installed by an earlier version — Registry 6, the script 0001 alone; Registry 7, two scripts; Registry 8.0, three; Registry 8.1, four — takes those
 /// it lacks by running the installation again, as an installer upgrading does, and refuses the application until it has;
 /// what it held is there as it was.
 /// Each engine in a database of its own, created and dropped by the test.
@@ -36,6 +36,9 @@ public abstract class UpgradeTests
 
     /// <summary>The expression of the current time, and of a week later, in the SQL of the engine.</summary>
     protected abstract (string Now, string Later) Times { get; }
+
+    /// <summary>What a literal of any character begins with, in the SQL of the engine.</summary>
+    protected virtual string Unicode => string.Empty;
 
     /// <summary>Creates the database of the test on the server, dropping one left by an earlier run.</summary>
     protected abstract Task CreateDatabaseAsync(string server);
@@ -83,7 +86,7 @@ public abstract class UpgradeTests
             Assert.Contains("0002_reg.sql", refused.Message);
 
             var report = await DatabaseLifecycle.InstallAsync([Declaration], Fixtures.Frame, Open, AppRole, Actor.Job("tests"), ct);
-            Assert.Equal(["registry: 0002_reg.sql", "registry: 0003_reg.sql", "registry: 0004_reg.sql"], report.Applied);
+            Assert.Equal(["registry: 0002_reg.sql", "registry: 0003_reg.sql", "registry: 0004_reg.sql", "registry: 0005_reg.sql"], report.Applied);
             await DatabaseLifecycle.VerifyAsync([Declaration], Fixtures.Frame, OpenApplication, ct);
 
             // The act waiting is there as it was; a hand delivery is one now.
@@ -129,7 +132,7 @@ public abstract class UpgradeTests
                 await ExecuteAsync(server!, sql, ct);
 
             var report = await DatabaseLifecycle.InstallAsync([Declaration], Fixtures.Frame, Open, AppRole, Actor.Job("tests"), ct);
-            Assert.Equal(["registry: 0003_reg.sql", "registry: 0004_reg.sql"], report.Applied);
+            Assert.Equal(["registry: 0003_reg.sql", "registry: 0004_reg.sql", "registry: 0005_reg.sql"], report.Applied);
 
             // Nothing anybody held is lost: it is the base's.
             using var host = new TestHost(stores: services => AddStores(services, server!));
@@ -191,7 +194,7 @@ public abstract class UpgradeTests
             })
                 await ExecuteAsync(server!, sql, ct);
 
-            Assert.Equal(["registry: 0004_reg.sql"], (await DatabaseLifecycle.InstallAsync([Declaration], Fixtures.Frame, Open, AppRole, Actor.Job("tests"), ct)).Applied);
+            Assert.Equal(["registry: 0004_reg.sql", "registry: 0005_reg.sql"], (await DatabaseLifecycle.InstallAsync([Declaration], Fixtures.Frame, Open, AppRole, Actor.Job("tests"), ct)).Applied);
             using var host = new TestHost(stores: services => AddStores(services, server!));
             Assert.Equal(["support"], (await host.Roles.GetAsync("security_manager", ct)).Value.Assignable.Roles);   // the script changes what nobody assigns
             Assert.Equal(RegistryErrors.RoleNotAssignableCode, (await host.Users.ReachesAsync(Fixtures.Jane, john, ct)).Error!.Code);
@@ -201,6 +204,58 @@ public abstract class UpgradeTests
             var assignable = (await host.Roles.GetAsync("security_manager", ct)).Value.Assignable;
             Assert.True(assignable is { LesserPlatform: true, AllPlatform: false, Roles.Count: 0 });
             Assert.True((await host.Users.ReachesAsync(Fixtures.Jane, john, ct)).IsSuccess);
+        }
+        finally
+        {
+            await DropDatabaseAsync(server!);
+        }
+    }
+
+    [Fact]
+    public async Task What_a_database_of_Registry_8_1_holds_is_found_by_the_words_the_module_would_have_written()
+    {
+        var server = Environment.GetEnvironmentVariable(Variable);
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(server), $"{Variable} is not set.");
+        var ct = TestContext.Current.CancellationToken;
+        Task<DbConnection> Open(ModuleDatabase _, CancellationToken token) => OpenAsync(server!, token);
+        var trace = $"{Times.Now}, 'job:tests', {Times.Now}, 'job:tests'";
+        (string Email, string Name)[] people =
+        [
+            ("Helene.Dupont@Acme.test", "Hélène DUPONT-O’Brien"), ("j_d+x@acme.test", "  Jean  Durand, (Dr.)  "), ("łukasz@acme.test", "Łukasz Żak"),
+            ("no-at-sign", "\"Zoë\" Smith/Jones & Co"), ("ii@acme.test", "Ⅸ 東京 Straße"),
+        ];
+        (string Name, string Title)[] compartments = [("acme-sud", "L’État (Grand-Est)"), ("globex", "Globex"), ("cafe", "Café; Crème")];
+
+        await CreateDatabaseAsync(server!);
+        try
+        {
+            await DatabaseLifecycle.InstallAsync([Earlier(4)], Fixtures.Frame, Open, AppRole, Actor.Job("tests"), ct);
+            var n = Unicode;
+            for (var i = 0; i < people.Length; i++)
+                await ExecuteAsync(server!, $"insert into reg.users (subject, email, display_name, status, created_at, created_by, modified_at, modified_by) values ('{i + 1:x32}', {n}'{people[i].Email}', {n}'{people[i].Name}', 'active', {trace})", ct);
+            foreach (var (name, title) in compartments)
+                await ExecuteAsync(server!, $"insert into reg.compartments (compartment, display_name, status, created_at, created_by, modified_at, modified_by) values ('{name}', {n}'{title}', 'active', {trace})", ct);
+
+            Assert.Equal(["registry: 0005_reg.sql"], (await DatabaseLifecycle.InstallAsync([Declaration], Fixtures.Frame, Open, AppRole, Actor.Job("tests"), ct)).Applied);
+
+            using var host = new TestHost(stores: services => AddStores(services, server!));
+            var search = host.Services.GetRequiredService<IRegistrySearch>();
+            for (var i = 0; i < people.Length; i++)
+                foreach (var word in RegistrySearchTerms.OfUser(people[i].Email, people[i].Name))
+                    Assert.Contains((await search.UsersAsync(word, null, 10, ct)).Value.Items, user => user.Subject == $"{i + 1:x32}");
+            foreach (var (name, title) in compartments)
+                foreach (var word in RegistrySearchTerms.OfCompartment(Compartment.Parse(name), title))
+                    Assert.Contains((await search.CompartmentsAsync(word, null, 10, ct)).Value.Items, found => found.Compartment.Value == name);
+
+            // Recorded again as they are, the module takes away the punctuation the script held for a word — "&" on its
+            // own, or "ⅸ", which is no letter —, and adds nothing: the words it writes were all there.
+            var expected = 0;
+            for (var i = 0; i < people.Length; i++)
+                expected += RegistrySearchTerms.OfUser(people[i].Email, people[i].Name).Count;
+            Assert.InRange(await CountAsync(server!, "select count(*) from reg.user_search_terms", ct), expected, expected + 2);
+            for (var i = 0; i < people.Length; i++)
+                Assert.True((await host.Users.RecordAsync($"{i + 1:x32}", people[i].Email, people[i].Name, Actor.Job("tests"), ct)).IsSuccess);
+            Assert.Equal(expected, await CountAsync(server!, "select count(*) from reg.user_search_terms", ct));
         }
         finally
         {
@@ -321,6 +376,9 @@ public sealed class SqlServerUpgradeTests : UpgradeTests
 
     /// <inheritdoc/>
     protected override (string True, string False) Booleans => ("1", "0");
+
+    /// <inheritdoc/>
+    protected override string Unicode => "N";
 
     /// <inheritdoc/>
     protected override (string Now, string Later) Times => ("sysdatetimeoffset()", "dateadd(day, 7, sysdatetimeoffset())");

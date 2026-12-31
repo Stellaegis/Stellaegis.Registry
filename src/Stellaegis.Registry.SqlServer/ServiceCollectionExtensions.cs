@@ -48,6 +48,7 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<SqlServerRegistryStore>();
         services.TryAddSingleton<ICompartmentStore>(provider => provider.GetRequiredService<SqlServerRegistryStore>());
         services.TryAddSingleton<IUserStore>(provider => provider.GetRequiredService<SqlServerRegistryStore>());
+        services.TryAddSingleton<IRegistrySearchStore>(provider => provider.GetRequiredService<SqlServerRegistryStore>());
         services.TryAddSingleton<IApplicationStore>(provider => provider.GetRequiredService<SqlServerRegistryStore>());
         services.TryAddSingleton<ICatalogStore>(provider => provider.GetRequiredService<SqlServerRegistryStore>());
         services.TryAddSingleton<IRoleStore>(provider => provider.GetRequiredService<SqlServerRegistryStore>());

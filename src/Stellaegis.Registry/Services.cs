@@ -871,7 +871,7 @@ internal sealed class AssignmentRules(IRoleStore roles, IMembershipStore members
             return null;
         if (Own(subject, actor) is { } own)
             return own;
-        if ((await compartments.ListAsync(cancellationToken).ConfigureAwait(false)).FirstOrDefault(c => c.Owner == subject) is { } owned)
+        if (await compartments.FindOwnedAsync(subject, cancellationToken).ConfigureAwait(false) is { } owned)
             return RegistryErrors.OwnerUntouchable(subject, owned.Compartment);
 
         var all = (await roles.ListAsync(cancellationToken: cancellationToken).ConfigureAwait(false)).ToDictionary(role => role.Name, StringComparer.Ordinal);

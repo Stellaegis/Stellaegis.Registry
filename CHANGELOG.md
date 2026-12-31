@@ -5,6 +5,38 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+The compartments, the users and the members of a compartment are read a page at a time, and searched.
+
+### Added
+
+- **`IRegistrySearch`**: a page of the compartments, of the users, or of the members of a compartment, each member with who
+  they are and their roles. All of them, or those whose words begin with the words of a text, whatever the case and the
+  accents, by the rules of the accounts of `Stellaegis.Identity`. The next page starts after the last row of this one.
+  Over HTTP, `GET search/compartments`, `GET search/users` and `GET search/members/{compartment}`, each with `search`,
+  `continuationToken` and `take`.
+- **The compartments by their names**, for a screen that shows what people call them: `LookupCompartmentsAsync`,
+  `POST search/compartments/lookup`.
+- **`IRegistrySearchStore`**, the port of these readings, which the three adapters implement. A host with stores of its own
+  implements it to search; the rest runs without.
+
+### Changed
+
+- **The schema**: `user_search_terms` and `compartment_search_terms`, the words each is found by, kept up to date with the
+  row; an index of the users by e-mail on PostgreSQL, an index of the compartments by owner. Script `0005_reg.sql`, on both
+  engines, which writes the words of what is there: about twenty seconds for a hundred thousand users.
+- **A gesture on a person no longer reads every compartment** to know whether they own one: `ICompartmentStore.FindOwnedAsync`,
+  answered from an index. A store of the host's own that does not implement it reads them all, as before.
+- ⚠ `GET search/members/{compartment}` answers the name and the e-mail of the members under `memberships.read` alone, as the
+  invitations of the compartment did already: a role that holds it without `directory.read` — `application_manager` — reads
+  who the members are.
+
+### Updating from 8.1.0
+
+Run the installation again, the hosts stopped: a host still on 8.1.0 writes no word for what it records meanwhile. Nothing
+changes in the code of a host.
+
 ## [8.1.0] — 2026-12-31
 
 The security manager reaches the operators of the applications, and an installation can say what a manifest takes from

@@ -17,6 +17,15 @@ public static class RegistryErrors
     /// <summary>The code of <see cref="CompartmentTerminated"/>.</summary>
     public const string CompartmentTerminatedCode = "Compartment.Terminated";
 
+    /// <summary>The code of <see cref="InvalidPage"/>: the size of the page asked for is out of its bounds.</summary>
+    public const string InvalidPageCode = "Page.Invalid";
+
+    /// <summary>The code of <see cref="InvalidSearch"/>: the text of a search is too long, or holds too many words.</summary>
+    public const string InvalidSearchCode = "Search.Invalid";
+
+    /// <summary>The code of <see cref="InvalidContinuationToken"/>: a token the search did not issue.</summary>
+    public const string InvalidContinuationTokenCode = "ContinuationToken.Invalid";
+
     /// <summary>The code of <see cref="UserNotFound"/>.</summary>
     public const string UserNotFoundCode = "User.NotFound";
 
@@ -356,6 +365,18 @@ public static class RegistryErrors
     /// <summary>An operator is invited with a role at least: one without a role is no operator.</summary>
     public static Error InvitationWithoutRole()
         => Error.Validation(InvitationWithoutRoleCode, "An operator is invited with at least one platform role.");
+
+    /// <summary>The size of the page is out of its bounds.</summary>
+    public static Error InvalidPage { get; } =
+        Error.Validation(InvalidPageCode, $"A page takes 1 to {IRegistrySearch.MaxTake} rows.");
+
+    /// <summary>The text of a search is too long, holds too many words, or a control character.</summary>
+    public static Error InvalidSearch { get; } =
+        Error.Validation(InvalidSearchCode, $"A search takes {IRegistrySearch.MaxTextLength} characters and {IRegistrySearch.MaxWords} words at most.");
+
+    /// <summary>The continuation token is not one the search issued.</summary>
+    public static Error InvalidContinuationToken { get; } =
+        Error.Validation(InvalidContinuationTokenCode, "The continuation token is not valid.");
 
     /// <summary>The user is not a member of the compartment.</summary>
     public static Error NotMember(string subject, Compartment compartment)

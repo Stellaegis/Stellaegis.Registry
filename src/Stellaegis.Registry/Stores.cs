@@ -11,6 +11,13 @@ public interface ICompartmentStore
     /// <summary>Every compartment, terminated ones included, by name.</summary>
     Task<IReadOnlyList<CompartmentRecord>> ListAsync(CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// A compartment the user owns, the first by name, or <see langword="null"/>. By default it reads every compartment:
+    /// an adapter answers it from an index.
+    /// </summary>
+    async Task<CompartmentRecord?> FindOwnedAsync(string subject, CancellationToken cancellationToken = default)
+        => (await ListAsync(cancellationToken).ConfigureAwait(false)).FirstOrDefault(compartment => compartment.Owner == subject);
+
     /// <summary>Inserts the compartment, or replaces its display name and status; never its owner, which only the two operations below write.</summary>
     Task SaveAsync(CompartmentRecord compartment, CancellationToken cancellationToken = default);
 

@@ -155,6 +155,16 @@ internal sealed class CompartmentRepository(SqlConnection connection, Func<SqlTr
         return compartments;
     }
 
+    public async Task<CompartmentRecord?> FindOwnedAsync(string subject, CancellationToken cancellationToken)
+    {
+        await using var command = new SqlCommand(
+            $"select top (1) {Columns}, owner_subject from reg.compartments where owner_subject = @subject order by compartment",
+            connection, transaction());
+        command.Parameters.Add("@subject", SqlDbType.NVarChar, Sizes.Text).Value = subject;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        return await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ? Read(reader) : null;
+    }
+
     public async Task UpsertAsync(CompartmentRecord compartment, CancellationToken cancellationToken)
     {
         await using var command = new SqlCommand(
@@ -304,7 +314,7 @@ internal sealed class CompartmentRepository(SqlConnection connection, Func<SqlTr
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private static CompartmentRecord Read(SqlDataReader row)
+    internal static CompartmentRecord Read(SqlDataReader row)
         => new(Compartment.Parse(row.GetString("compartment")), row.GetString("display_name"), Names.CompartmentStatusOf(row.GetString("status")),
             Names.AuditOf(row), row.IsDBNull("owner_subject") ? null : row.GetString("owner_subject"));
 }
@@ -372,7 +382,7 @@ internal sealed class UserRepository(SqlConnection connection, Func<SqlTransacti
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private static UserRecord Read(SqlDataReader row)
+    internal static UserRecord Read(SqlDataReader row)
         => new(row.GetString("subject"), row.GetString("email"), row.GetString("display_name"), Names.UserStatusOf(row.GetString("status")),
             Names.AuditOf(row));
 }

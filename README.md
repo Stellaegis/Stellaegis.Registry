@@ -398,10 +398,19 @@ member of a compartment is, in that compartment, in the situation of any member.
 | `DELETE memberships/{compartment}/{subject}` | `memberships.remove` |
 | `PUT memberships/{compartment}/{subject}/roles/{role}` | `memberships.grant` |
 | `DELETE memberships/{compartment}/{subject}/roles/{role}` | `memberships.revoke` |
+| `GET search/compartments`, `POST search/compartments/lookup` (the compartments with those names) | `compartments.read` |
+| `GET search/users` | `directory.read` |
+| `GET search/members/{compartment}` — with the name and the e-mail of each | `memberships.read` |
 | `GET operators`, `GET operators/{subject}`, `GET validations` | `operators.read` |
 | `PUT operators/{subject}/roles/{role}` (202) | `operators.grant` |
 | `DELETE operators/{subject}/roles/{role}` | `operators.revoke` |
 | `POST validations/{id}/validate`, `POST validations/{id}/reject` | `validations.decide` |
+
+`GET compartments`, `GET users` and `GET memberships/compartments/{compartment}` answer everything at once. A screen reads
+`search/…` instead, which takes `search`, `continuationToken` and `take` (50 by default, 500 at most) and answers a page,
+the count of all the rows, and the token of the next page. The text finds what has, for each of its words, a word that
+begins with it, whatever the case and the accents: `dupont hel` finds Hélène Dupont, by her name or by her address. In
+process, `IRegistrySearch`.
 
 The operations of a role travel with their application, `[{ "application": "invoicing", "operation": "invoices.read" }]`, in
 the answers and in the bodies of `POST roles` and `PUT roles/{role}`. `GET validations` answers what each act would do: the
@@ -501,14 +510,16 @@ Validated when the host starts.
 `tests/Stellaegis.Registry.Tests`: the manifests, written, read and refused; two applications that mount the same module,
 each reaching its own; the declared roles re-applied without touching a role made by hand; who assigns what, the owner and the transfer, the
 invitations, those of the operators, the acts that wait and their two channels; every change that touches rights read at a recording
-sink, in memory and replayed on each engine under the application's role; the stores against PostgreSQL and SQL
+sink, in memory and replayed on each engine under the application's role; the lists read by page and their search, on the three
+adapters; the stores against PostgreSQL and SQL
 Server, the `CHECK`s and the keys of each schema, a role written whole or not at all, the actor kept on the rows,
 the installation and the verification; the routes on the test server under their operations.
 
 The database tests take the servers named by `STELLAEGIS_TEST_POSTGRESQL` and `STELLAEGIS_TEST_SQLSERVER`, and are
 skipped without them. On SQL Server they create their database and drop it, and run as a user without login, by
 `EXECUTE AS USER`, so that an instance accepting integrated security only runs them. The publishing workflow runs
-them against two containers, and fails on any test skipped.
+them against two containers, and fails on any test skipped. `STELLAEGIS_TEST_PART` ends the name of the SQL Server database: the
+classes of that engine may then run in several processes at once, each with a database of its own.
 
 ## License
 

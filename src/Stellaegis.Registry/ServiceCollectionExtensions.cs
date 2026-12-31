@@ -42,6 +42,7 @@ public static class ServiceCollectionExtensions
         services.TryAddScoped<ICompartments, Compartments>();
         services.TryAddScoped<IUserDirectory, UserDirectory>();
         services.TryAddScoped<IMemberships, Memberships>();
+        services.TryAddScoped<IRegistrySearch, RegistrySearch>();
         services.TryAddScoped<Operators>();
         services.TryAddScoped<IOperators>(provider => provider.GetRequiredService<Operators>());
         return services;
@@ -57,6 +58,7 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<InMemoryRegistryData>();
         services.TryAddSingleton<ICompartmentStore, InMemoryCompartmentStore>();
         services.TryAddSingleton<IUserStore, InMemoryUserStore>();
+        services.TryAddSingleton<IRegistrySearchStore, InMemorySearchStore>();
         services.TryAddSingleton<IApplicationStore, InMemoryApplicationStore>();
         services.TryAddSingleton<ICatalogStore, InMemoryCatalogStore>();
         services.TryAddSingleton<IRoleStore, InMemoryRoleStore>();

@@ -27,7 +27,9 @@ public sealed class SqlServerCollection : ICollectionFixture<SqlServerFixture>
 public sealed class SqlServerFixture : IRegistryDatabaseFixture
 {
     private const string Variable = "STELLAEGIS_TEST_SQLSERVER";
-    private const string Database = "stellaegis_registry_tests";
+
+    // A run in several parts at once gives each its own database: the connections are not pooled, so the whole is slow.
+    private static readonly string Database = "stellaegis_registry_tests" + Environment.GetEnvironmentVariable("STELLAEGIS_TEST_PART");
     private const string AppRole = "stellaegis_registry_app";
     private const string AppUser = "stellaegis_registry_probe";
 

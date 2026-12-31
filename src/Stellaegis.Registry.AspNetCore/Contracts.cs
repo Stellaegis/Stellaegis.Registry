@@ -232,6 +232,52 @@ public sealed record MemberSummary(string Subject, string Compartment, string[] 
         => new(membership.Subject, membership.Compartment.Value, membership.Roles.ToArray(), membership.Granted.At, membership.Granted.By.Value);
 }
 
+/// <summary>A page of the compartments, as the routes of the search answer it.</summary>
+/// <param name="Compartments">The compartments of the page.</param>
+/// <param name="TotalCount">How many there are in all, whatever the search, when the first page was read.</param>
+/// <param name="ContinuationToken">What to ask the next page with, or <see langword="null"/> when this one is the last.</param>
+public sealed record CompartmentPage(CompartmentSummary[] Compartments, int TotalCount, string? ContinuationToken)
+{
+    internal static CompartmentPage Of(SearchPage<CompartmentRecord> page) => new(page.Items.Select(CompartmentSummary.Of).ToArray(), page.TotalCount, page.ContinuationToken);
+}
+
+/// <summary>A page of the users, as the routes of the search answer it.</summary>
+/// <param name="Users">The users of the page.</param>
+/// <param name="TotalCount">How many there are in all, whatever the search, when the first page was read.</param>
+/// <param name="ContinuationToken">What to ask the next page with, or <see langword="null"/> when this one is the last.</param>
+public sealed record UserPage(UserSummary[] Users, int TotalCount, string? ContinuationToken)
+{
+    internal static UserPage Of(SearchPage<UserRecord> page) => new(page.Items.Select(UserSummary.Of).ToArray(), page.TotalCount, page.ContinuationToken);
+}
+
+/// <summary>A page of the members of a compartment, as the routes of the search answer it.</summary>
+/// <param name="Members">The members of the page.</param>
+/// <param name="TotalCount">How many members the compartment has, whatever the search, when the first page was read.</param>
+/// <param name="ContinuationToken">What to ask the next page with, or <see langword="null"/> when this one is the last.</param>
+public sealed record MemberPage(MemberEntry[] Members, int TotalCount, string? ContinuationToken)
+{
+    internal static MemberPage Of(SearchPage<MemberRecord> page) => new(page.Items.Select(MemberEntry.Of).ToArray(), page.TotalCount, page.ContinuationToken);
+}
+
+/// <summary>A member of a compartment, with who they are.</summary>
+/// <param name="Subject">The member.</param>
+/// <param name="Email">Their e-mail.</param>
+/// <param name="DisplayName">What people call them.</param>
+/// <param name="Status">Their state: <c>active</c>, or <c>deactivated</c>, holding no right.</param>
+/// <param name="Roles">The names of their roles in the compartment.</param>
+/// <param name="GrantedAt">When they were admitted in the compartment.</param>
+/// <param name="GrantedBy">Who admitted them.</param>
+public sealed record MemberEntry(string Subject, string Email, string DisplayName, string Status, string[] Roles, DateTimeOffset GrantedAt, string GrantedBy)
+{
+    internal static MemberEntry Of(MemberRecord member)
+        => new(member.User.Subject, member.User.Email, member.User.DisplayName, Statuses.Of(member.User.Status),
+            member.Membership.Roles.ToArray(), member.Membership.Granted.At, member.Membership.Granted.By.Value);
+}
+
+/// <summary>The body of the reading of compartments by their names.</summary>
+/// <param name="Compartments">The names, <see cref="IRegistrySearch.MaxTake"/> at most.</param>
+public sealed record LookupCompartmentsRequest(string[] Compartments);
+
 /// <summary>An operator of the platform with their roles, as the administration routes answer them.</summary>
 /// <param name="Subject">The operator.</param>
 /// <param name="Roles">The names of their platform roles.</param>
