@@ -173,8 +173,11 @@ an operation declared twice, a client under another's prefix.
 
 **What a version changes is known before it is applied.** `IApplications.CompareAsync(manifest)` answers an
 `ApplicationChange` and writes nothing: the operations added, removed and changed, the roles added, changed and
-released, how many people see their rights change. `InstallAsync` applies it and answers the same; the same manifest
-again changes nothing. A version older than the one in place is refused, `Application.ManifestOlder`, unless asked for.
+released, how many people see their rights change. It says what is taken, too: `LostPermissions`, what each role loses,
+and `Holders`, how many people hold it. `TakesRights` is true when a role someone holds loses an operation, the case an
+installation stops on until it is told to go on. `InstallAsync` applies the manifest and answers the same, without
+stopping; the same manifest again changes nothing. A version older than the one in place is refused,
+`Application.ManifestOlder`, unless asked for.
 
 What the installation of an application reaches is its own, and nothing else:
 

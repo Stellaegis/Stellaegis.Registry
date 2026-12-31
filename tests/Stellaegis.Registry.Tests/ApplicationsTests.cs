@@ -100,6 +100,10 @@ public abstract class ApplicationsTestsBase
         Assert.Equal(["shop_viewer"], announced.AddedRoles);
         Assert.Equal(["cleaner", "shop_clerk"], announced.ChangedRoles);
         Assert.Equal(["shop_keeper"], announced.ReleasedRoles);
+        Assert.Equal(["cleaner"], announced.LostPermissions.Keys);   // the clerk gains only, the keeper keeps all it holds
+        Assert.Equal([Permission.Of("shop", ItemsPurge)], announced.LostPermissions["cleaner"]);
+        Assert.Equal([("cleaner", 1), ("shop_clerk", 1), ("shop_keeper", 0)], announced.Holders.OrderBy(role => role.Key, StringComparer.Ordinal).Select(role => (role.Key, role.Value)));
+        Assert.True(announced.TakesRights);
         Assert.Empty(host.Sink.Calls);
         Assert.Equal("1.0.0", (await host.Applications.ListAsync(Ct)).Single(application => application.Code == "shop").Version);
 
@@ -114,6 +118,55 @@ public abstract class ApplicationsTestsBase
         Assert.True((await host.InstallAsync(next, Ct)).Value.IsEmpty);
         Assert.Empty(host.Sink.Calls);
         Assert.Empty(host.Events.Events);
+    }
+
+    [Fact]
+    public async Task What_a_version_takes_is_said_role_by_role_with_the_people_who_hold_it()
+    {
+        using var host = await SharedAsync();
+        Assert.True((await host.Compartments.CreateAsync(Globex, "Globex", By, Ct)).IsSuccess);
+        Assert.True((await host.Memberships.AddAsync(Jane, Globex, By, Ct)).IsSuccess);
+        foreach (var compartment in new[] { Acme, Globex })
+            Assert.True((await host.Memberships.AssignRoleAsync(Jane, compartment, "shop_clerk", By, Ct)).IsSuccess);
+        Assert.True((await host.Memberships.AssignRoleAsync(John, Acme, "shop_keeper", By, Ct)).IsSuccess);
+
+        // A role that gains takes nothing from anyone.
+        var wider = Shop("1.1.0") with { Roles = [Shop().Roles[0] with { Operations = [ItemsRead, ItemsWrite] }, Shop().Roles[1]] };
+        var gained = (await host.Applications.CompareAsync(wider, cancellationToken: Ct)).Value;
+        Assert.Equal(["shop_clerk"], gained.ChangedRoles);
+        Assert.Empty(gained.LostPermissions);
+        Assert.False(gained.TakesRights);
+
+        // A role no longer declared takes nothing either, and says who keeps it.
+        var released = (await host.Applications.CompareAsync(Shop("1.1.0") with { Roles = [Shop().Roles[0]] }, cancellationToken: Ct)).Value;
+        Assert.Equal(1, released.Holders["shop_keeper"]);
+        Assert.False(released.TakesRights);
+
+        // Neither does an operation taken from the owner of a compartment while no compartment has one.
+        var unheld = (await host.Applications.CompareAsync(Shop("1.1.0") with { Owner = [ItemsRead] }, cancellationToken: Ct)).Value;
+        Assert.Equal([Permission.Of("shop", ItemsWrite)], unheld.LostPermissions[RegistryRoles.Owner]);
+        Assert.Equal(0, unheld.Holders[RegistryRoles.Owner]);
+        Assert.False(unheld.TakesRights);
+        Assert.True((await host.Compartments.CreateAsync(Compartment.Parse("initech"), "Initech", John, By, Ct)).IsSuccess);
+        Assert.True((await host.Applications.CompareAsync(Shop("1.1.0") with { Owner = [ItemsRead] }, cancellationToken: Ct)).Value.TakesRights);
+
+        // A role widened by hand is put back by the same version: what the administrator had added is lost, another
+        // application's included. Jane holds it in two compartments, and counts once.
+        Assert.True((await host.Roles.UpdateAsync("shop_clerk", new RoleDefinition(RoleCategory.Business, "Clerk", [Permission.Of("shop", ItemsRead), Permission.Of("shop", ItemsWrite), Permission.Of("depot", ItemsRead)]), By, Ct)).IsSuccess);
+        var back = (await host.Applications.CompareAsync(Shop(), cancellationToken: Ct)).Value;
+        Assert.Equal([Permission.Of("depot", ItemsRead), Permission.Of("shop", ItemsWrite)], back.LostPermissions["shop_clerk"]);
+        Assert.Equal((1, 1), (back.Holders["shop_clerk"], back.People));
+        Assert.True(back.TakesRights);
+
+        // A role released in the version that drops an operation it holds loses it all the same.
+        var dropped = (await host.Applications.CompareAsync(Shop("2.0.0") with
+        {
+            Modules = [DeclaredModule.Of(ModuleDeclaration.Compartmented<InventoryModuleAgain>().WithOperations(ItemsRead))],
+            Roles = [Shop().Roles[0]],
+            Owner = [ItemsRead],
+        }, cancellationToken: Ct)).Value;
+        Assert.Equal([Permission.Of("shop", ItemsWrite)], dropped.LostPermissions["shop_keeper"]);
+        Assert.Equal((1, true), (dropped.Holders["shop_keeper"], dropped.TakesRights));
     }
 
     [Fact]

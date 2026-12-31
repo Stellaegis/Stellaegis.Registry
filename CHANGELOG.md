@@ -12,6 +12,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`AssignableRoles.LesserPlatform`**: every platform role but those that assign them all, whoever declares them and those
   to come included. Over HTTP, `lesserPlatform` in the `assignable` of a role, false when absent. ⚠ A client that reads
   a role and writes it back sends it too: left out, the role no longer assigns them.
+- **`ApplicationChange` says what a manifest takes**: `LostPermissions`, what each role loses, `Holders`, how many people hold
+  each role changed or released, and `TakesRights`, whether a role someone holds loses an operation. An installation may
+  compare first, and stop there.
 
 ### Changed
 

@@ -36,6 +36,21 @@ public sealed record ApplicationChange(string Application, string? From, string 
     /// <summary>How many people hold a role of <see cref="ChangedRoles"/>.</summary>
     public int People { get; init; }
 
+    /// <summary>How many people hold each role of <see cref="ChangedRoles"/> and of <see cref="ReleasedRoles"/>; one who holds it in several compartments counts once.</summary>
+    public IReadOnlyDictionary<string, int> Holders { get; init; } = new Dictionary<string, int>();
+
+    /// <summary>
+    /// What each role loses, for those that lose something, held by someone or not: an operation no longer declared, one its
+    /// new definition leaves out, one an administrator had added to a declared role by hand — another application's included.
+    /// </summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<Permission>> LostPermissions { get; init; } = new Dictionary<string, IReadOnlyList<Permission>>();
+
+    /// <summary>
+    /// Whether a role that someone holds loses an operation: what an installation asks about before it applies the manifest.
+    /// Says nothing of a list of assignable roles that shrinks, which <see cref="ChangedRoles"/> reports.
+    /// </summary>
+    public bool TakesRights => LostPermissions.Keys.Any(role => Holders.GetValueOrDefault(role) > 0);
+
     /// <summary>Whether what people call it changes.</summary>
     public bool Renamed { get; init; }
 
@@ -233,6 +248,23 @@ internal sealed class Applications(
             .Concat(all.Values.Where(role => role.Permissions.Any(shaken.Contains)).Select(role => role.Name))
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
 
+        // What each of them holds next, against what it holds now.
+        IReadOnlyList<Permission>? ownerNext = ownerChanges ? [.. (owner?.Permissions ?? []).Where(permission => permission.Application != manifest.Code), .. given] : null;
+        var redefined = declared.ToDictionary(role => role.Name, role => role.Definition.Permissions, StringComparer.Ordinal);
+        if (ownerNext is not null)
+            redefined[RegistryRoles.Owner] = ownerNext;
+        var gone = retired.ToHashSet();
+        var lost = new Dictionary<string, IReadOnlyList<Permission>>(StringComparer.Ordinal);
+        foreach (var name in touched)
+        {
+            var next = redefined.GetValueOrDefault(name, all[name].Permissions).ToHashSet();
+            var less = all[name].Permissions.Where(permission => gone.Contains(permission) || !next.Contains(permission))
+                .OrderBy(permission => permission.ToString(), StringComparer.Ordinal).ToList();
+            if (less.Count > 0)
+                lost[name] = less;
+        }
+        var holders = await projector.HoldersByRoleAsync(touched.Union(released.Select(role => role.Name), StringComparer.Ordinal), cancellationToken).ConfigureAwait(false);
+
         var change = new ApplicationChange(manifest.Code, current?.Version, manifest.Version)
         {
             AddedOperations = [.. after.Keys.Where(operation => !before.ContainsKey(operation)).Order(StringComparer.Ordinal)],
@@ -242,10 +274,11 @@ internal sealed class Applications(
                 .Concat(ownerChanges && owner is null ? [RegistryRoles.Owner] : []).Order(StringComparer.Ordinal)],
             ChangedRoles = touched,
             ReleasedRoles = [.. released.Select(role => role.Name)],
-            People = await projector.CountHoldersAsync(touched, cancellationToken).ConfigureAwait(false),
+            People = touched.SelectMany(name => holders[name]).Distinct(StringComparer.Ordinal).Count(),
+            Holders = holders.ToDictionary(role => role.Key, role => role.Value.Count, StringComparer.Ordinal),
+            LostPermissions = lost,
             Renamed = current is not null && !(current.Names.Count == manifest.Names.Count && manifest.Names.All(name => current.Names.TryGetValue(name.Key, out var called) && called == name.Value)),
         };
-        return Result.Success(new Plan(current, change, entries, retired, declared, released,
-            ownerChanges ? [.. (owner?.Permissions ?? []).Where(permission => permission.Application != manifest.Code), .. given] : null, owner));
+        return Result.Success(new Plan(current, change, entries, retired, declared, released, ownerNext, owner));
     }
 }

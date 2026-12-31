@@ -252,11 +252,16 @@ internal sealed class RightsProjector(
             await ProjectAdminGrantsAsync(subject, ct).ConfigureAwait(false);
     }
 
-    /// <summary>How many people hold any of the roles, anywhere.</summary>
-    public async Task<int> CountHoldersAsync(IReadOnlyCollection<string> names, CancellationToken ct)
+    /// <summary>Who holds each of the roles, anywhere, once each.</summary>
+    public async Task<IReadOnlyDictionary<string, IReadOnlySet<string>>> HoldersByRoleAsync(IEnumerable<string> names, CancellationToken ct)
     {
-        var (members, administrators) = await HoldersAsync(names, ct).ConfigureAwait(false);
-        return members.Select(member => member.Subject).Union(administrators, StringComparer.Ordinal).Count();
+        var holders = new Dictionary<string, IReadOnlySet<string>>(StringComparer.Ordinal);
+        foreach (var name in names)
+        {
+            var (members, administrators) = await HoldersAsync([name], ct).ConfigureAwait(false);
+            holders[name] = members.Select(member => member.Subject).Union(administrators, StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal);
+        }
+        return holders;
     }
 
     /// <inheritdoc/>

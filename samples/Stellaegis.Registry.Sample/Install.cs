@@ -278,6 +278,8 @@ public static class Install
         })
             if (names.Count > 0)
                 Console.WriteLine($"  {what}: {(names.Count > 12 ? names.Count.ToString() : string.Join(", ", names))}");
+        foreach (var (role, permissions) in change.LostPermissions)
+            Console.WriteLine($"  {role} loses {string.Join(", ", permissions)}: {change.Holders[role]} user(s)");
     }
 
     private static string? Argument(string[] args, string name)
