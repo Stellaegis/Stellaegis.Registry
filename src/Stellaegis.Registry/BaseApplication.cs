@@ -100,8 +100,8 @@ public static class PlatformRoles
     /// </summary>
     /// <remarks>
     /// Nobody reaches higher than themselves: blocking a person takes being able to assign each of their roles. The security
-    /// manager is given every platform role here but <see cref="SuperAdmin"/>, by name; a platform role an application or an
-    /// administrator adds is the super administrator's to assign.
+    /// manager is given every platform role but those that assign them all, <see cref="SuperAdmin"/> here
+    /// (<see cref="AssignableRoles.LesserPlatform"/>): the operators of an application are theirs to block.
     /// </remarks>
     public static IReadOnlyList<RoleDeclaration> For(IEnumerable<ModuleDeclaration> modules, IReadOnlyDictionary<string, string>? names = null)
     {
@@ -111,7 +111,7 @@ public static class PlatformRoles
         return
         [
             Role(SuperAdmin, "Super administrator", AssignableRoles.Every(CompartmentRoleSelector.All, allPlatform: true)),
-            Role(SecurityManager, "Security manager", new AssignableRoles(CompartmentRoleSelector.All, false, [SecurityManager, CompartmentManager, ApplicationManager, Support])),
+            Role(SecurityManager, "Security manager", AssignableRoles.Every(CompartmentRoleSelector.All) with { LesserPlatform = true }),
             Role(CompartmentManager, "Compartment manager", AssignableRoles.Every(CompartmentRoleSelector.All)),
             Role(ApplicationManager, "Application manager", null),
             Role(Support, "Support", null),

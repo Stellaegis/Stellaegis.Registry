@@ -64,6 +64,30 @@ public sealed class ReachTests
         Assert.True((await host.Users.ReachesAsync(Paul, Actor.Job("install"), Ct)).IsSuccess);   // the installation reaches everyone
     }
 
+    [Fact]
+    public async Task The_security_manager_reaches_every_operator_but_who_assigns_every_platform_role()
+    {
+        using var host = new TestHost();
+        Assert.True((await host.InstallAsync(BaseApplication.Manifest("8.0.0", [RegistryModule.Declaration]), Ct)).IsSuccess);
+        Assert.True((await host.InstallAsync(ApplicationManifest.Of("shop", "Shop", "1.0.0", [Inventory]) with
+        {
+            Roles = [new RoleDeclaration("operator", RoleScope.Platform, RoleCategory.Administration, "Shop operator", [ItemsPurge])],
+        }, Ct)).IsSuccess);
+        Assert.True((await host.Roles.CreateAsync("deputy", RoleScope.Platform,
+            new RoleDefinition(RoleCategory.Administration, "Deputy", [], AssignableRoles.Every(CompartmentRoleSelector.None, allPlatform: true)), By, Ct)).IsSuccess);
+        var held = new[] { (Nina, PlatformRoles.SecurityManager), (Paul, "shop_operator"), (John, PlatformRoles.SuperAdmin), (Jane, "deputy") };
+        foreach (var (subject, role) in held)
+        {
+            Assert.True((await host.Users.RecordAsync(subject, $"{subject}@acme.test", role, By, Ct)).IsSuccess);
+            Assert.True((await host.Operators.AssignAsync(subject, role, By, Ct)).IsSuccess);
+        }
+
+        Assert.Null(await RefusalAsync(host, Paul, Nina));   // the operator of an application, whose role the base does not know by name
+        Assert.Equal(RegistryErrors.RoleNotAssignableCode, await RefusalAsync(host, John, Nina));   // the super administrator
+        Assert.Equal(RegistryErrors.RoleNotAssignableCode, await RefusalAsync(host, Jane, Nina));   // their equal, made by hand
+        Assert.Null(await RefusalAsync(host, Nina, John));
+    }
+
     // ── The routes ─────────────────────────────────────────────────────────────
 
     private static async Task<WebApplication> StartAsync(Action<IServiceCollection>? services = null)

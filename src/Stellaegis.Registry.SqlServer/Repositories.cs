@@ -535,10 +535,10 @@ internal sealed class RoleRepository(SqlConnection connection, Func<SqlTransacti
     public async Task<IReadOnlyList<Role>> ListAsync(string? name, RoleScope? scope, CancellationToken cancellationToken)
     {
         // Three reads rather than one join: a role's operations and its assignable roles would multiply each other.
-        var rows = new List<(string Name, RoleScope Scope, RoleCategory Category, string DisplayName, bool Declared, CompartmentRoleSelector AssignsCompartment, bool AssignsPlatform, Audit Audit, string? Application)>();
+        var rows = new List<(string Name, RoleScope Scope, RoleCategory Category, string DisplayName, bool Declared, CompartmentRoleSelector AssignsCompartment, bool AssignsPlatform, bool AssignsLesserPlatform, Audit Audit, string? Application)>();
         await using (var command = new SqlCommand(
             $"""
-            select r.role, r.scope, r.category, r.display_name, r.declared, r.assigns_compartment, r.assigns_platform,
+            select r.role, r.scope, r.category, r.display_name, r.declared, r.assigns_compartment, r.assigns_platform, r.assigns_lesser_platform,
                    r.created_at, r.created_by, r.modified_at, r.modified_by, r.application
             from reg.roles r
             where {Filter}
@@ -552,7 +552,7 @@ internal sealed class RoleRepository(SqlConnection connection, Func<SqlTransacti
             {
                 rows.Add((reader.GetString("role"), Names.ScopeOf(reader.GetString("scope")), Names.CategoryOf(reader.GetString("category")),
                     reader.GetString("display_name"), reader.GetBoolean("declared"), Names.SelectorOf(reader.GetString("assigns_compartment")),
-                    reader.GetBoolean("assigns_platform"), Names.AuditOf(reader),
+                    reader.GetBoolean("assigns_platform"), reader.GetBoolean("assigns_lesser_platform"), Names.AuditOf(reader),
                     reader.IsDBNull("application") ? null : reader.GetString("application")));
             }
         }
@@ -566,7 +566,7 @@ internal sealed class RoleRepository(SqlConnection connection, Func<SqlTransacti
         return rows
             .Select(row => new Role(row.Name, row.Scope, row.Category, row.DisplayName, row.Declared,
                 operations.GetValueOrDefault(row.Name, []).Order(StringComparer.Ordinal).Select(Permission.Parse).ToList(),
-                new AssignableRoles(row.AssignsCompartment, row.AssignsPlatform, assignable.GetValueOrDefault(row.Name, [])),
+                new AssignableRoles(row.AssignsCompartment, row.AssignsPlatform, assignable.GetValueOrDefault(row.Name, [])) { LesserPlatform = row.AssignsLesserPlatform },
                 row.Audit, row.Application))
             .ToList();
     }
@@ -576,13 +576,13 @@ internal sealed class RoleRepository(SqlConnection connection, Func<SqlTransacti
         await using var command = new SqlCommand(
             """
             begin try
-                update reg.roles set application = @application, scope = @scope, category = @category, display_name = @displayName, declared = @declared, assigns_compartment = @assignsCompartment, assigns_platform = @assignsPlatform, modified_at = @modifiedAt, modified_by = @modifiedBy where role = @role;
+                update reg.roles set application = @application, scope = @scope, category = @category, display_name = @displayName, declared = @declared, assigns_compartment = @assignsCompartment, assigns_platform = @assignsPlatform, assigns_lesser_platform = @assignsLesserPlatform, modified_at = @modifiedAt, modified_by = @modifiedBy where role = @role;
                 if @@rowcount = 0
-                    insert into reg.roles (role, application, scope, category, display_name, declared, assigns_compartment, assigns_platform, created_at, created_by, modified_at, modified_by) values (@role, @application, @scope, @category, @displayName, @declared, @assignsCompartment, @assignsPlatform, @createdAt, @createdBy, @modifiedAt, @modifiedBy);
+                    insert into reg.roles (role, application, scope, category, display_name, declared, assigns_compartment, assigns_platform, assigns_lesser_platform, created_at, created_by, modified_at, modified_by) values (@role, @application, @scope, @category, @displayName, @declared, @assignsCompartment, @assignsPlatform, @assignsLesserPlatform, @createdAt, @createdBy, @modifiedAt, @modifiedBy);
             end try
             begin catch
                 if error_number() not in (2601, 2627) throw;
-                update reg.roles set application = @application, scope = @scope, category = @category, display_name = @displayName, declared = @declared, assigns_compartment = @assignsCompartment, assigns_platform = @assignsPlatform, modified_at = @modifiedAt, modified_by = @modifiedBy where role = @role;
+                update reg.roles set application = @application, scope = @scope, category = @category, display_name = @displayName, declared = @declared, assigns_compartment = @assignsCompartment, assigns_platform = @assignsPlatform, assigns_lesser_platform = @assignsLesserPlatform, modified_at = @modifiedAt, modified_by = @modifiedBy where role = @role;
             end catch
             """,
             connection, transaction());
@@ -594,6 +594,7 @@ internal sealed class RoleRepository(SqlConnection connection, Func<SqlTransacti
         command.Parameters.Add("@declared", SqlDbType.Bit).Value = role.Declared;
         command.Parameters.Add("@assignsCompartment", SqlDbType.NVarChar, Sizes.Text).Value = Names.Of(role.Assignable.Compartment);
         command.Parameters.Add("@assignsPlatform", SqlDbType.Bit).Value = role.Assignable.AllPlatform;
+        command.Parameters.Add("@assignsLesserPlatform", SqlDbType.Bit).Value = role.Assignable.LesserPlatform;
         command.Parameters.Add("@createdAt", SqlDbType.DateTimeOffset).Value = Names.Utc(role.Audit.Created.At);
         command.Parameters.Add("@createdBy", SqlDbType.NVarChar, Sizes.Text).Value = role.Audit.Created.By.Value;
         command.Parameters.Add("@modifiedAt", SqlDbType.DateTimeOffset).Value = Names.Utc(role.Audit.Modified.At);
@@ -1010,8 +1011,9 @@ internal sealed class PendingActRepository(SqlConnection connection, Func<SqlTra
     private sealed record InvitationJson(string Email, string[] Roles, string Delivery);
 
     // The definition as JSON, in the names of the routes. An act of before Registry 8 names its operations without an
-    // application: they are the base's, as its script gave it those of the catalogue.
-    private sealed record DefinitionJson(string Scope, string Category, string DisplayName, string[] Operations, string AssignsCompartment, bool AssignsPlatform, string[] AssignableRoles);
+    // application: they are the base's, as its script gave it those of the catalogue. One of before 8.1 says nothing of
+    // the lesser platform roles: it covers none as a whole.
+    private sealed record DefinitionJson(string Scope, string Category, string DisplayName, string[] Operations, string AssignsCompartment, bool AssignsPlatform, string[] AssignableRoles, bool AssignsLesserPlatform = false);
 
     public async Task<IReadOnlyList<PendingAct>> ListAsync(Guid? actId, CancellationToken cancellationToken)
     {
@@ -1127,7 +1129,7 @@ internal sealed class PendingActRepository(SqlConnection connection, Func<SqlTra
             json is null ? null : Names.ScopeOf(json.Scope),
             json is null ? null : new RoleDefinition(Names.CategoryOf(json.Category), json.DisplayName,
                 json.Operations.Select(text => Permission.Parse(text.Contains(':', StringComparison.Ordinal) ? text : $"{BaseApplication.Code}:{text}")).ToList(),
-                new AssignableRoles(Names.SelectorOf(json.AssignsCompartment), json.AssignsPlatform, json.AssignableRoles)),
+                new AssignableRoles(Names.SelectorOf(json.AssignsCompartment), json.AssignsPlatform, json.AssignableRoles) { LesserPlatform = json.AssignsLesserPlatform }),
             new Stamp(Utc(row.GetFieldValue<DateTimeOffset>("proposed_at")), Actor.Parse(row.GetString("proposed_by"))),
             Utc(row.GetFieldValue<DateTimeOffset>("expires_at")),
             row.IsDBNull("validated_at") ? null : new Stamp(Utc(row.GetFieldValue<DateTimeOffset>("validated_at")), Actor.Parse(row.GetString("validated_by"))),
@@ -1141,7 +1143,7 @@ internal sealed class PendingActRepository(SqlConnection connection, Func<SqlTra
         var assignable = definition.Assignable ?? Stellaegis.Registry.AssignableRoles.None;
         return new DefinitionJson(Names.Of(scope), Names.Of(definition.Category), definition.DisplayName,
             definition.Permissions.Select(permission => permission.ToString()).ToArray(),
-            Names.Of(assignable.Compartment), assignable.AllPlatform, assignable.Roles.ToArray());
+            Names.Of(assignable.Compartment), assignable.AllPlatform, assignable.Roles.ToArray(), assignable.LesserPlatform);
     }
 
     private static DateTimeOffset Utc(DateTimeOffset value) => value;

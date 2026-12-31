@@ -184,15 +184,18 @@ public sealed record RoleSummary(
 /// <param name="Roles">The roles named one by one.</param>
 public sealed record AssignableRolesBody(string Compartment, bool Platform, string[] Roles)
 {
+    /// <summary>Whether every platform role is covered but those that cover them all; a platform role only. False when absent.</summary>
+    public bool LesserPlatform { get; init; }
+
     internal static AssignableRolesBody Of(AssignableRoles assignable)
-        => new(Statuses.Of(assignable.Compartment), assignable.AllPlatform, assignable.Roles.ToArray());
+        => new(Statuses.Of(assignable.Compartment), assignable.AllPlatform, assignable.Roles.ToArray()) { LesserPlatform = assignable.LesserPlatform };
 
     internal bool TryRead(out AssignableRoles assignable)
     {
         assignable = AssignableRoles.None;
         if (!Statuses.TryParse(Compartment, out CompartmentRoleSelector compartment) || Roles is null || Roles.Any(role => !RegistryRules.IsRoleName(role)))
             return false;
-        assignable = new AssignableRoles(compartment, Platform, Roles.Distinct(StringComparer.Ordinal).ToList());
+        assignable = new AssignableRoles(compartment, Platform, Roles.Distinct(StringComparer.Ordinal).ToList()) { LesserPlatform = LesserPlatform };
         return true;
     }
 }

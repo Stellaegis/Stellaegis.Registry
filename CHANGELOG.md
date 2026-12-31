@@ -5,6 +5,31 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **`AssignableRoles.LesserPlatform`**: every platform role but those that assign them all, whoever declares them and those
+  to come included. Over HTTP, `lesserPlatform` in the `assignable` of a role, false when absent. ⚠ A client that reads
+  a role and writes it back sends it too: left out, the role no longer assigns them.
+
+### Changed
+
+- **The schema**: `assigns_lesser_platform`, a column of `roles`. Script `0004_reg.sql`, on both engines.
+
+### Fixed
+
+- **The security manager reaches the operators of the applications.** `security_manager` named the four platform roles of the
+  base it assigns, and a gesture on a person takes being able to assign each of their roles: whoever held a platform role of
+  an application, or one made by hand, could be blocked by a super administrator only. It assigns every platform role now
+  but those that assign them all, `super_admin` and its equals. The assignment of a platform role still waits for a second
+  person.
+
+### Updating from 8.0.0
+
+Run the installation again, the hosts stopped: the script, then the manifest of the base, which gives `security_manager` its
+new list, at the same version too. Nothing changes in the code of a host.
+
 ## [8.0.0] — 2026-12-30
 
 Several applications share one base, and a right is an operation in one of them. Each application declares itself by a

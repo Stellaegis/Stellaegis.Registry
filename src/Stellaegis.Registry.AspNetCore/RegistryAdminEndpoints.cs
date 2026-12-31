@@ -361,7 +361,7 @@ public static class RegistryAdminEndpoints
         var roles = AssignableRoles.None;
         if (assignable is not null && !assignable.TryRead(out roles))
         {
-            invalid = Invalid("An assignable list has a compartment selector — none, business or all —, a platform flag and an array of role names.");
+            invalid = Invalid("An assignable list has a compartment selector — none, business or all —, two platform flags and an array of role names.");
             return false;
         }
         if (!PermissionBody.TryRead(operations, out var permissions))

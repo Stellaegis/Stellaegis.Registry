@@ -119,7 +119,7 @@ public sealed partial record ApplicationManifest(string Code, IReadOnlyDictionar
                 return $"role '{role.Name}' holds '{foreign.Identity}', which no module of '{Code}' declares";
             // An application lets its roles assign its own roles only: a selector would reach those of every other.
             if (!isBase && role.Assignable is { } assignable
-                && (assignable.AllPlatform || assignable.Compartment != CompartmentRoleSelector.None || assignable.Roles.Any(name => !names.Contains(name))))
+                && (assignable.AllPlatform || assignable.LesserPlatform || assignable.Compartment != CompartmentRoleSelector.None || assignable.Roles.Any(name => !names.Contains(name))))
                 return $"role '{role.Name}' lets its holder assign a role that '{Code}' does not declare";
         }
         return Owner.FirstOrDefault(operation => !operations.ContainsKey(operation.Identity)) is { } unknown

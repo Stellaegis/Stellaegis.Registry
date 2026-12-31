@@ -348,6 +348,16 @@ public abstract class RegistryStoreTests(IRegistryDatabaseFixture database) : IA
         await Roles.SaveAsync(manager with { Assignable = AssignableRoles.Every(CompartmentRoleSelector.All) }, Ct);
         Assert.Empty((await Roles.GetAsync("manager", Ct))!.Assignable.Roles);
         await Roles.DeleteAsync("clerk", Ct);
+
+        // The two platform selectors are kept apart, and a change replaces them.
+        var security = new Role("security", RoleScope.Platform, RoleCategory.Administration, "Security", Declared: false, [],
+            AssignableRoles.None with { LesserPlatform = true }, Seeded);
+        await Roles.SaveAsync(security, Ct);
+        var lesser = (await Roles.GetAsync("security", Ct))!.Assignable;
+        Assert.True(lesser.LesserPlatform && !lesser.AllPlatform);
+        await Roles.SaveAsync(security with { Assignable = AssignableRoles.Every(CompartmentRoleSelector.None, allPlatform: true) }, Ct);
+        var all = (await Roles.GetAsync("security", Ct))!.Assignable;
+        Assert.True(all.AllPlatform && !all.LesserPlatform);
         await Roles.DeleteAsync("manager", Ct);
         Assert.Null(await Roles.GetAsync("clerk", Ct));
     }
@@ -451,6 +461,10 @@ public abstract class RegistryStoreTests(IRegistryDatabaseFixture database) : IA
         Assert.True(await Acts.MarkValidatedAsync(act.ActId, Granted, Ct));
         Assert.False(await Acts.MarkRejectedAsync(act.ActId, Granted, Ct));
         Assert.NotNull((await Acts.GetAsync(act.ActId, Ct))!.Validated);
+        Assert.False(read.Definition.Assignable.LesserPlatform);
+        var platform = act with { ActId = Guid.NewGuid(), Role = "security", Scope = RoleScope.Platform, Definition = definition with { Assignable = AssignableRoles.None with { LesserPlatform = true } } };
+        await Acts.InsertAsync(platform, Ct);
+        Assert.True((await Acts.GetAsync(platform.ActId, Ct))!.Definition!.Assignable!.LesserPlatform);
 
         var rescue = new PendingAct(Guid.NewGuid(), PendingActKind.OwnershipRescue, John, null, Acme, null, null, Granted, Now.AddDays(7));
         await Acts.InsertAsync(rescue, Ct);

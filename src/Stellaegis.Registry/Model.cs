@@ -181,6 +181,16 @@ public enum CompartmentRoleSelector
 /// <param name="Roles">The roles it names one by one, besides its selectors.</param>
 public sealed record AssignableRoles(CompartmentRoleSelector Compartment, bool AllPlatform, IReadOnlyCollection<string> Roles)
 {
+    /// <summary>
+    /// Whether it covers every platform role but those that cover them all (<see cref="AllPlatform"/>), whoever declares them
+    /// and those to come included; only a platform role may. Its holder assigns, and reaches, every operator but a super
+    /// administrator and their equals, recognized by what their role assigns and not by its name.
+    /// <code>
+    /// AssignableRoles.Every(CompartmentRoleSelector.All) with { LesserPlatform = true }   // the security manager
+    /// </code>
+    /// </summary>
+    public bool LesserPlatform { get; init; }
+
     /// <summary>A role that lets its holder assign nothing — every business role, by default.</summary>
     public static AssignableRoles None { get; } = new(CompartmentRoleSelector.None, false, []);
 
@@ -197,13 +207,13 @@ public sealed record AssignableRoles(CompartmentRoleSelector Compartment, bool A
         if (Roles.Contains(role.Name, StringComparer.Ordinal))
             return true;
         return role.Scope == RoleScope.Platform
-            ? AllPlatform
+            ? AllPlatform || (LesserPlatform && !role.Assignable.AllPlatform)
             : Compartment == CompartmentRoleSelector.All || (Compartment == CompartmentRoleSelector.Business && role.Category == RoleCategory.Business);
     }
 
     /// <summary>Whether the two lists say the same, whatever the order of their names.</summary>
     public bool SameAs(AssignableRoles other)
-        => other is not null && Compartment == other.Compartment && AllPlatform == other.AllPlatform
+        => other is not null && Compartment == other.Compartment && AllPlatform == other.AllPlatform && LesserPlatform == other.LesserPlatform
            && Roles.ToHashSet(StringComparer.Ordinal).SetEquals(other.Roles);
 }
 

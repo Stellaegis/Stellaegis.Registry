@@ -357,7 +357,7 @@ internal sealed class Roles(
     // exists — in the store, or among the roles declared in the same manifest.
     internal async Task<Error?> ValidateAssignableAsync(string name, RoleScope scope, AssignableRoles assignable, IReadOnlyDictionary<string, RoleScope>? declaring, CancellationToken cancellationToken)
     {
-        if (scope == RoleScope.Compartment && assignable.AllPlatform)
+        if (scope == RoleScope.Compartment && (assignable.AllPlatform || assignable.LesserPlatform))
             return RegistryErrors.RoleAssignsPlatform(name);
         foreach (var named in assignable.Roles)
         {

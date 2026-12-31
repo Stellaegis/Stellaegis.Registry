@@ -125,6 +125,9 @@ public sealed class CatalogAndRolesTests
         Assert.False(business.Covers(roles["access_manager"]) || business.Covers(roles["ops"]));
         var everything = roles["super_admin"].Assignable;
         Assert.True(roles.Values.All(everything.Covers));
+        var lesser = AssignableRoles.None with { LesserPlatform = true };
+        Assert.True(lesser.Covers(roles["ops"]));
+        Assert.False(lesser.Covers(roles["super_admin"]) || lesser.Covers(roles["reader"]));   // who assigns them all, and a compartment role
         var named = AssignableRoles.Of("clerk");
         Assert.True(named.Covers(roles["clerk"]));
         Assert.False(named.Covers(roles["reader"]));
@@ -138,6 +141,8 @@ public sealed class CatalogAndRolesTests
 
         Assert.Equal(RegistryErrors.RoleAssignsPlatformCode, (await host.Roles.CreateAsync("manager", RoleScope.Compartment,
             Assigning(AssignableRoles.Every(CompartmentRoleSelector.None, allPlatform: true)), By, Ct)).Error!.Code);
+        Assert.Equal(RegistryErrors.RoleAssignsPlatformCode, (await host.Roles.CreateAsync("manager", RoleScope.Compartment,
+            Assigning(AssignableRoles.None with { LesserPlatform = true }), By, Ct)).Error!.Code);
         Assert.Equal(RegistryErrors.RoleAssignsPlatformCode, (await host.Roles.CreateAsync("manager", RoleScope.Compartment,
             Assigning(AssignableRoles.Of("super_admin")), By, Ct)).Error!.Code);
         Assert.Equal(RegistryErrors.RoleNotFoundCode, (await host.Roles.CreateAsync("manager", RoleScope.Compartment,

@@ -160,7 +160,11 @@ public sealed class AdminEndpointsTests
         Assert.Equal(["picker"], managed.Assignable.Roles);
         await ValidatedAsync(app, await client.PostAsJsonAsync("/api/admin/registry/roles", new CreateRoleRequest("ops", "platform", "administration", "Operations", []), Ct));
         var ops = (await client.GetFromJsonAsync<RoleSummary>("/api/admin/registry/roles/ops", Ct))!;
-        Assert.Equal("platform", ops.Scope);
+        Assert.Equal(("platform", false), (ops.Scope, ops.Assignable.LesserPlatform));
+        await ValidatedAsync(app, await client.PutAsJsonAsync("/api/admin/registry/roles/ops",
+            new UpdateRoleRequest("administration", "Operations", [], new AssignableRolesBody("none", false, []) { LesserPlatform = true }), Ct));
+        ops = (await client.GetFromJsonAsync<RoleSummary>("/api/admin/registry/roles/ops", Ct))!;
+        Assert.Equal((false, true), (ops.Assignable.Platform, ops.Assignable.LesserPlatform));
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/admin/registry/roles", new CreateRoleRequest("odd", "compartment", "boss", "Odd", []), Ct)).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/admin/registry/roles", new CreateRoleRequest("odd", "compartment", "business", "Odd", [], new AssignableRolesBody("some", false, [])), Ct)).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/admin/registry/roles", new CreateRoleRequest("odd", "compartment", "1", "Odd", []), Ct)).StatusCode);

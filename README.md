@@ -202,7 +202,7 @@ enters none by itself.
 | Role | What it is for |
 | --- | --- |
 | `super_admin` | what the four others do, what cannot be undone — deleting an account, terminating a compartment, rescuing an ownership, writing the clients of the issuer —, and every role to assign |
-| `security_manager` | the accounts, the sessions, the operators, the acts to validate, with the roles and the catalogue read; assigns every compartment role, and the platform roles of the base but `super_admin` |
+| `security_manager` | the accounts, the sessions, the operators, the acts to validate, with the roles and the catalogue read; assigns every compartment role, and every platform role, those of the applications included, but the ones that assign them all: `super_admin`, and its equals made by hand |
 | `compartment_manager` | the compartments, their owner, their members, their invitations; assigns every compartment role |
 | `application_manager` | the roles and what they hold, the catalogue; reads the clients of the issuer |
 | `support` | reads |
@@ -269,7 +269,8 @@ operation requires one.
 ### Who assigns what
 
 A role says which roles its holder may assign: `AssignableRoles` — the compartment roles of a category (`none`,
-`business` or `all`), every platform role or none, and roles by name. A person assigns, and removes, only the roles
+`business` or `all`), every platform role, every one but those that assign them all (`LesserPlatform`), or none, and
+roles by name. A person assigns, and removes, only the roles
 the lists of the roles they hold cover — in the compartment for a compartment role, on the platform for a platform
 role —, never to themselves, and never changes the definition of a role they hold. The installation, a job, is
 bounded by none of this.

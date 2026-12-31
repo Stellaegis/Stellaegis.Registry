@@ -94,6 +94,7 @@ public sealed class ApplicationManifestTests
         Assert.Contains("does not declare", With(Assigning(AssignableRoles.Of("super_admin"))).FindError());
         Assert.Contains("does not declare", With(Assigning(AssignableRoles.Every(CompartmentRoleSelector.Business))).FindError());
         Assert.Contains("does not declare", With(Assigning(AssignableRoles.Every(CompartmentRoleSelector.None, allPlatform: true))).FindError());
+        Assert.Contains("does not declare", With(Assigning(AssignableRoles.None with { LesserPlatform = true })).FindError());
         Assert.Contains("'owner'", With(new(RegistryRoles.Owner, RoleScope.Compartment, RoleCategory.Administration, "Owner", [])).FindError());
         Assert.Contains("twice", With(Invoicing.Roles[0]).FindError());
         Assert.Contains("invoicing", Assert.Throws<InvalidOperationException>(() => (Invoicing with { Services = ["mail"] }).ToJson()).Message);
@@ -134,7 +135,7 @@ public sealed class ApplicationManifestTests
         Assert.Contains("validations.decide", PlatformRoles.OperationsOf(PlatformRoles.SecurityManager));
         // Who decides on a role reads what it holds, and the names of the applications it holds it in.
         Assert.Subset(PlatformRoles.OperationsOf(PlatformRoles.SecurityManager).ToHashSet(), new HashSet<string> { "roles.read", "catalog.read" });
-        Assert.False(manifest.Roles[1].Assignable!.Roles.Contains(PlatformRoles.SuperAdmin) || manifest.Roles[1].Assignable!.AllPlatform);
+        Assert.True(manifest.Roles[1].Assignable is { LesserPlatform: true, AllPlatform: false, Roles.Count: 0 });
         Assert.Throws<ArgumentException>(() => PlatformRoles.OperationsOf("root"));
     }
 }

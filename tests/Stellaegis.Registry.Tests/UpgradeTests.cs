@@ -12,7 +12,7 @@ using SqlServerDatabase = Stellaegis.Registry.SqlServer.RegistryDatabase;
 namespace Stellaegis.Registry.Tests;
 
 /// <summary>
-/// A database installed by an earlier version — Registry 6, the script 0001 alone; Registry 7, two scripts — takes those
+/// A database installed by an earlier version — Registry 6, the script 0001 alone; Registry 7, two scripts; Registry 8.0, three — takes those
 /// it lacks by running the installation again, as an installer upgrading does, and refuses the application until it has;
 /// what it held is there as it was.
 /// Each engine in a database of its own, created and dropped by the test.
@@ -83,7 +83,7 @@ public abstract class UpgradeTests
             Assert.Contains("0002_reg.sql", refused.Message);
 
             var report = await DatabaseLifecycle.InstallAsync([Declaration], Fixtures.Frame, Open, AppRole, Actor.Job("tests"), ct);
-            Assert.Equal(["registry: 0002_reg.sql", "registry: 0003_reg.sql"], report.Applied);
+            Assert.Equal(["registry: 0002_reg.sql", "registry: 0003_reg.sql", "registry: 0004_reg.sql"], report.Applied);
             await DatabaseLifecycle.VerifyAsync([Declaration], Fixtures.Frame, OpenApplication, ct);
 
             // The act waiting is there as it was; a hand delivery is one now.
@@ -129,7 +129,7 @@ public abstract class UpgradeTests
                 await ExecuteAsync(server!, sql, ct);
 
             var report = await DatabaseLifecycle.InstallAsync([Declaration], Fixtures.Frame, Open, AppRole, Actor.Job("tests"), ct);
-            Assert.Equal(["registry: 0003_reg.sql"], report.Applied);
+            Assert.Equal(["registry: 0003_reg.sql", "registry: 0004_reg.sql"], report.Applied);
 
             // Nothing anybody held is lost: it is the base's.
             using var host = new TestHost(stores: services => AddStores(services, server!));
@@ -157,6 +157,50 @@ public abstract class UpgradeTests
             Assert.True((await host.InstallAsync(ApplicationManifest.Of("shop", "Shop", "1.0.0", [Fixtures.Inventory]) with { Roles = [Fixtures.Reader with { Operations = [Fixtures.ItemsRead] }] }, ct)).IsSuccess);
             Assert.Equal("shop:items.read", Assert.Single((await host.Roles.GetAsync("shop_reader", ct)).Value.Permissions).ToString());
             Assert.Empty((await host.Roles.GetAsync("reader", ct)).Value.Permissions);
+        }
+        finally
+        {
+            await DropDatabaseAsync(server!);
+        }
+    }
+
+    [Fact]
+    public async Task The_security_manager_of_Registry_8_0_reaches_the_operators_of_the_applications_once_the_base_is_installed_again()
+    {
+        var server = Environment.GetEnvironmentVariable(Variable);
+        Assert.SkipWhen(string.IsNullOrWhiteSpace(server), $"{Variable} is not set.");
+        var ct = TestContext.Current.CancellationToken;
+        Task<DbConnection> Open(ModuleDatabase _, CancellationToken token) => OpenAsync(server!, token);
+        var (yes, no) = Booleans;
+        var trace = $"{Times.Now}, 'job:tests', {Times.Now}, 'job:tests'";
+        var john = Actor.Parse(Fixtures.John);
+
+        await CreateDatabaseAsync(server!);
+        try
+        {
+            await DatabaseLifecycle.InstallAsync([Earlier(3)], Fixtures.Frame, Open, AppRole, Actor.Job("tests"), ct);
+            foreach (var sql in new[]
+            {
+                $"insert into reg.applications (application, names, version, created_at, created_by, modified_at, modified_by) values ('stellaegis', '{{\"en\":\"Stellaegis\"}}', '8.0.0', {trace}), ('shop', '{{\"en\":\"Shop\"}}', '1.0.0', {trace})",
+                "insert into reg.roles (role, application, scope, category, display_name, declared, assigns_compartment, assigns_platform, created_at, created_by, modified_at, modified_by) values "
+                + $"('support', 'stellaegis', 'platform', 'administration', 'Support', {yes}, 'none', {no}, {trace}), ('security_manager', 'stellaegis', 'platform', 'administration', 'Security manager', {yes}, 'all', {no}, {trace}), "
+                + $"('shop_operator', 'shop', 'platform', 'administration', 'Shop operator', {yes}, 'none', {no}, {trace})",
+                "insert into reg.role_assignable_roles (role, assignable_role) values ('security_manager', 'support')",
+                $"insert into reg.users (subject, email, display_name, status, created_at, created_by, modified_at, modified_by) values ('{Fixtures.John}', 'john@acme.test', 'John', 'active', {trace}), ('{Fixtures.Jane}', 'jane@acme.test', 'Jane', 'active', {trace})",
+                $"insert into reg.operator_roles (subject, role, granted_at, granted_by) values ('{Fixtures.John}', 'security_manager', {Times.Now}, 'job:tests'), ('{Fixtures.Jane}', 'shop_operator', {Times.Now}, 'job:tests')",
+            })
+                await ExecuteAsync(server!, sql, ct);
+
+            Assert.Equal(["registry: 0004_reg.sql"], (await DatabaseLifecycle.InstallAsync([Declaration], Fixtures.Frame, Open, AppRole, Actor.Job("tests"), ct)).Applied);
+            using var host = new TestHost(stores: services => AddStores(services, server!));
+            Assert.Equal(["support"], (await host.Roles.GetAsync("security_manager", ct)).Value.Assignable.Roles);   // the script changes what nobody assigns
+            Assert.Equal(RegistryErrors.RoleNotAssignableCode, (await host.Users.ReachesAsync(Fixtures.Jane, john, ct)).Error!.Code);
+
+            // The same version of the base: what its roles assign is compared, not its number.
+            Assert.Contains("security_manager", (await host.InstallAsync(BaseApplication.Manifest("8.0.0", [RegistryModule.Declaration]), ct)).Value.ChangedRoles);
+            var assignable = (await host.Roles.GetAsync("security_manager", ct)).Value.Assignable;
+            Assert.True(assignable is { LesserPlatform: true, AllPlatform: false, Roles.Count: 0 });
+            Assert.True((await host.Users.ReachesAsync(Fixtures.Jane, john, ct)).IsSuccess);
         }
         finally
         {

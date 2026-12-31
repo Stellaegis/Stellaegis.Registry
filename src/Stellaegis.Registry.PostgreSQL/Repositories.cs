@@ -484,10 +484,10 @@ internal sealed class RoleRepository(NpgsqlConnection connection, Func<NpgsqlTra
     public async Task<IReadOnlyList<Role>> ListAsync(string? name, RoleScope? scope, CancellationToken cancellationToken)
     {
         // Three reads rather than one join: a role's operations and its assignable roles would multiply each other.
-        var rows = new List<(string Name, RoleScope Scope, RoleCategory Category, string DisplayName, bool Declared, CompartmentRoleSelector AssignsCompartment, bool AssignsPlatform, Audit Audit, string? Application)>();
+        var rows = new List<(string Name, RoleScope Scope, RoleCategory Category, string DisplayName, bool Declared, CompartmentRoleSelector AssignsCompartment, bool AssignsPlatform, bool AssignsLesserPlatform, Audit Audit, string? Application)>();
         await using (var command = new NpgsqlCommand(
             $"""
-            select r.role, r.scope, r.category, r.display_name, r.declared, r.assigns_compartment, r.assigns_platform,
+            select r.role, r.scope, r.category, r.display_name, r.declared, r.assigns_compartment, r.assigns_platform, r.assigns_lesser_platform,
                    r.created_at, r.created_by, r.modified_at, r.modified_by, r.application
             from reg.roles r
             where {Filter}
@@ -501,7 +501,7 @@ internal sealed class RoleRepository(NpgsqlConnection connection, Func<NpgsqlTra
             {
                 rows.Add((reader.GetString("role"), Names.ScopeOf(reader.GetString("scope")), Names.CategoryOf(reader.GetString("category")),
                     reader.GetString("display_name"), reader.GetBoolean("declared"), Names.SelectorOf(reader.GetString("assigns_compartment")),
-                    reader.GetBoolean("assigns_platform"), Names.AuditOf(reader),
+                    reader.GetBoolean("assigns_platform"), reader.GetBoolean("assigns_lesser_platform"), Names.AuditOf(reader),
                     reader.IsDBNull("application") ? null : reader.GetString("application")));
             }
         }
@@ -515,7 +515,7 @@ internal sealed class RoleRepository(NpgsqlConnection connection, Func<NpgsqlTra
         return rows
             .Select(row => new Role(row.Name, row.Scope, row.Category, row.DisplayName, row.Declared,
                 operations.GetValueOrDefault(row.Name, []).Order(StringComparer.Ordinal).Select(Permission.Parse).ToList(),
-                new AssignableRoles(row.AssignsCompartment, row.AssignsPlatform, assignable.GetValueOrDefault(row.Name, [])),
+                new AssignableRoles(row.AssignsCompartment, row.AssignsPlatform, assignable.GetValueOrDefault(row.Name, [])) { LesserPlatform = row.AssignsLesserPlatform },
                 row.Audit, row.Application))
             .ToList();
     }
@@ -524,13 +524,14 @@ internal sealed class RoleRepository(NpgsqlConnection connection, Func<NpgsqlTra
     {
         await using var command = new NpgsqlCommand(
             """
-            insert into reg.roles (role, application, scope, category, display_name, declared, assigns_compartment, assigns_platform,
+            insert into reg.roles (role, application, scope, category, display_name, declared, assigns_compartment, assigns_platform, assigns_lesser_platform,
                                    created_at, created_by, modified_at, modified_by)
-            values (@role, @application, @scope, @category, @displayName, @declared, @assignsCompartment, @assignsPlatform,
+            values (@role, @application, @scope, @category, @displayName, @declared, @assignsCompartment, @assignsPlatform, @assignsLesserPlatform,
                     @createdAt, @createdBy, @modifiedAt, @modifiedBy)
             on conflict (role) do update set
               application = excluded.application, scope = excluded.scope, category = excluded.category, display_name = excluded.display_name, declared = excluded.declared,
               assigns_compartment = excluded.assigns_compartment, assigns_platform = excluded.assigns_platform,
+              assigns_lesser_platform = excluded.assigns_lesser_platform,
               modified_at = excluded.modified_at, modified_by = excluded.modified_by
             """,
             connection, transaction());
@@ -542,6 +543,7 @@ internal sealed class RoleRepository(NpgsqlConnection connection, Func<NpgsqlTra
         command.Parameters.Add("declared", NpgsqlDbType.Boolean).Value = role.Declared;
         command.Parameters.Add("assignsCompartment", NpgsqlDbType.Text).Value = Names.Of(role.Assignable.Compartment);
         command.Parameters.Add("assignsPlatform", NpgsqlDbType.Boolean).Value = role.Assignable.AllPlatform;
+        command.Parameters.Add("assignsLesserPlatform", NpgsqlDbType.Boolean).Value = role.Assignable.LesserPlatform;
         command.Parameters.Add("createdAt", NpgsqlDbType.TimestampTz).Value = Names.Utc(role.Audit.Created.At);
         command.Parameters.Add("createdBy", NpgsqlDbType.Text).Value = role.Audit.Created.By.Value;
         command.Parameters.Add("modifiedAt", NpgsqlDbType.TimestampTz).Value = Names.Utc(role.Audit.Modified.At);
@@ -933,8 +935,9 @@ internal sealed class PendingActRepository(NpgsqlConnection connection, Func<Npg
     private sealed record InvitationJson(string Email, string[] Roles, string Delivery);
 
     // The definition as JSON, in the names of the routes. An act of before Registry 8 names its operations without an
-    // application: they are the base's, as its script gave it those of the catalogue.
-    private sealed record DefinitionJson(string Scope, string Category, string DisplayName, string[] Operations, string AssignsCompartment, bool AssignsPlatform, string[] AssignableRoles);
+    // application: they are the base's, as its script gave it those of the catalogue. One of before 8.1 says nothing of
+    // the lesser platform roles: it covers none as a whole.
+    private sealed record DefinitionJson(string Scope, string Category, string DisplayName, string[] Operations, string AssignsCompartment, bool AssignsPlatform, string[] AssignableRoles, bool AssignsLesserPlatform = false);
 
     public async Task<IReadOnlyList<PendingAct>> ListAsync(Guid? actId, CancellationToken cancellationToken)
     {
@@ -1050,7 +1053,7 @@ internal sealed class PendingActRepository(NpgsqlConnection connection, Func<Npg
             json is null ? null : Names.ScopeOf(json.Scope),
             json is null ? null : new RoleDefinition(Names.CategoryOf(json.Category), json.DisplayName,
                 json.Operations.Select(text => Permission.Parse(text.Contains(':', StringComparison.Ordinal) ? text : $"{BaseApplication.Code}:{text}")).ToList(),
-                new AssignableRoles(Names.SelectorOf(json.AssignsCompartment), json.AssignsPlatform, json.AssignableRoles)),
+                new AssignableRoles(Names.SelectorOf(json.AssignsCompartment), json.AssignsPlatform, json.AssignableRoles) { LesserPlatform = json.AssignsLesserPlatform }),
             new Stamp(Utc(row.GetFieldValue<DateTimeOffset>("proposed_at")), Actor.Parse(row.GetString("proposed_by"))),
             Utc(row.GetFieldValue<DateTimeOffset>("expires_at")),
             row.IsDBNull("validated_at") ? null : new Stamp(Utc(row.GetFieldValue<DateTimeOffset>("validated_at")), Actor.Parse(row.GetString("validated_by"))),
@@ -1064,7 +1067,7 @@ internal sealed class PendingActRepository(NpgsqlConnection connection, Func<Npg
         var assignable = definition.Assignable ?? Stellaegis.Registry.AssignableRoles.None;
         return new DefinitionJson(Names.Of(scope), Names.Of(definition.Category), definition.DisplayName,
             definition.Permissions.Select(permission => permission.ToString()).ToArray(),
-            Names.Of(assignable.Compartment), assignable.AllPlatform, assignable.Roles.ToArray());
+            Names.Of(assignable.Compartment), assignable.AllPlatform, assignable.Roles.ToArray(), assignable.LesserPlatform);
     }
 
     private static DateTimeOffset Utc(DateTimeOffset value) => value;

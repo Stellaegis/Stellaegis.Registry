@@ -62,13 +62,14 @@ public sealed class SqlServerStoreTests(SqlServerFixture database) : RegistrySto
     [InlineData("insert into reg.operations values (N'items.read', N'Inventory', N'read', 0, 0, N'stellaegis')", "ck_operations_module")]
     [InlineData("insert into reg.operations values (N'items.read', N'inventory', N'purge', 0, 0, N'stellaegis')", "ck_operations_kind")]
     [InlineData("insert into reg.operations values (N'items.read', N'inventory', N'read', null, 0, N'stellaegis')", "declared_second_factor")]
-    [InlineData("insert into reg.roles values (N'tenant-administrator', N'compartment', N'administration', N'x', 0, N'none', 0, sysdatetimeoffset(), N'job:tests', sysdatetimeoffset(), N'job:tests', null)", "ck_roles_role")]
-    [InlineData("insert into reg.roles values (N'super__admin', N'platform', N'administration', N'x', 0, N'all', 1, sysdatetimeoffset(), N'job:tests', sysdatetimeoffset(), N'job:tests', null)", "ck_roles_role")]
-    [InlineData("insert into reg.roles values (N'Reader', N'compartment', N'business', N'x', 0, N'none', 0, sysdatetimeoffset(), N'job:tests', sysdatetimeoffset(), N'job:tests', null)", "ck_roles_role")]
-    [InlineData("insert into reg.roles values (N'reader', N'tenant', N'business', N'x', 0, N'none', 0, sysdatetimeoffset(), N'job:tests', sysdatetimeoffset(), N'job:tests', null)", "ck_roles_scope")]
-    [InlineData("insert into reg.roles values (N'reader', N'compartment', N'boss', N'x', 0, N'none', 0, sysdatetimeoffset(), N'job:tests', sysdatetimeoffset(), N'job:tests', null)", "ck_roles_category")]
-    [InlineData("insert into reg.roles values (N'reader', N'compartment', N'business', N'x', 0, N'some', 0, sysdatetimeoffset(), N'job:tests', sysdatetimeoffset(), N'job:tests', null)", "ck_roles_assigns_compartment")]
-    [InlineData("insert into reg.roles values (N'reader', N'compartment', N'business', N'x', 0, N'none', 1, sysdatetimeoffset(), N'job:tests', sysdatetimeoffset(), N'job:tests', null)", "ck_roles_assigns_platform")]
+    [InlineData("insert into reg.roles values (N'tenant-administrator', N'compartment', N'administration', N'x', 0, N'none', 0, sysdatetimeoffset(), N'job:tests', sysdatetimeoffset(), N'job:tests', null, 0)", "ck_roles_role")]
+    [InlineData("insert into reg.roles values (N'super__admin', N'platform', N'administration', N'x', 0, N'all', 1, sysdatetimeoffset(), N'job:tests', sysdatetimeoffset(), N'job:tests', null, 0)", "ck_roles_role")]
+    [InlineData("insert into reg.roles values (N'Reader', N'compartment', N'business', N'x', 0, N'none', 0, sysdatetimeoffset(), N'job:tests', sysdatetimeoffset(), N'job:tests', null, 0)", "ck_roles_role")]
+    [InlineData("insert into reg.roles values (N'reader', N'tenant', N'business', N'x', 0, N'none', 0, sysdatetimeoffset(), N'job:tests', sysdatetimeoffset(), N'job:tests', null, 0)", "ck_roles_scope")]
+    [InlineData("insert into reg.roles values (N'reader', N'compartment', N'boss', N'x', 0, N'none', 0, sysdatetimeoffset(), N'job:tests', sysdatetimeoffset(), N'job:tests', null, 0)", "ck_roles_category")]
+    [InlineData("insert into reg.roles values (N'reader', N'compartment', N'business', N'x', 0, N'some', 0, sysdatetimeoffset(), N'job:tests', sysdatetimeoffset(), N'job:tests', null, 0)", "ck_roles_assigns_compartment")]
+    [InlineData("insert into reg.roles values (N'reader', N'compartment', N'business', N'x', 0, N'none', 1, sysdatetimeoffset(), N'job:tests', sysdatetimeoffset(), N'job:tests', null, 0)", "ck_roles_assigns_platform")]
+    [InlineData("insert into reg.roles values (N'reader', N'compartment', N'business', N'x', 0, N'none', 0, sysdatetimeoffset(), N'job:tests', sysdatetimeoffset(), N'job:tests', null, 1)", "ck_roles_assigns_lesser_platform")]
     [InlineData("insert into reg.applications (application, names, version, created_at, created_by, modified_at, modified_by) values (N'Shop', N'{\"en\": \"Shop\"}', N'1.0.0', sysdatetimeoffset(), N'job:tests', sysdatetimeoffset(), N'job:tests')", "ck_applications_application")]
     [InlineData("insert into reg.applications (application, names, version, created_at, created_by, modified_at, modified_by) values (N'sh', N'{\"en\": \"Shop\"}', N'1.0.0', sysdatetimeoffset(), N'job:tests', sysdatetimeoffset(), N'job:tests')", "ck_applications_application")]
     [InlineData("insert into reg.applications (application, names, version, created_at, created_by, modified_at, modified_by) values (N'my_shop', N'{\"en\": \"Shop\"}', N'1.0.0', sysdatetimeoffset(), N'job:tests', sysdatetimeoffset(), N'job:tests')", "ck_applications_application")]
@@ -77,7 +78,7 @@ public sealed class SqlServerStoreTests(SqlServerFixture database) : RegistrySto
     [InlineData("insert into reg.applications (application, names, version, created_at, created_by, modified_at, modified_by) values (N'shop', N'{\"en\": \"Shop\"}', N'1.0', sysdatetimeoffset(), N'job:tests', sysdatetimeoffset(), N'job:tests')", "ck_applications_version")]
     [InlineData("insert into reg.operations values (N'items.read', N'inventory', N'read', 0, 0, N'nobody')", "fk_operations_application")]
     [InlineData("insert into reg.operations values (N'items.read', N'inventory', N'read', 0, 0, null)", "application")]
-    [InlineData("insert into reg.roles values (N'reader', N'compartment', N'business', N'x', 1, N'none', 0, sysdatetimeoffset(), N'job:tests', sysdatetimeoffset(), N'job:tests', null)", "ck_roles_application")]
+    [InlineData("insert into reg.roles values (N'reader', N'compartment', N'business', N'x', 1, N'none', 0, sysdatetimeoffset(), N'job:tests', sysdatetimeoffset(), N'job:tests', null, 0)", "ck_roles_application")]
     [InlineData("insert into reg.role_assignable_roles values (N'nobody', N'nobody')", "fk_role_assignable_roles_")]
     [InlineData("insert into reg.role_operations values (N'nobody', N'items.read', N'stellaegis')", "fk_role_operations_")]
     [InlineData("insert into reg.memberships values (N'3f2504e04f8941d39a0c0305e82c3301', N'nowhere', sysdatetimeoffset(), N'job:tests')", "fk_memberships_")]
@@ -119,7 +120,7 @@ public sealed class SqlServerStoreTests(SqlServerFixture database) : RegistrySto
     public void The_declaration_runs_on_SqlServer_with_its_own_scripts()
     {
         Assert.Equal(DatabaseEngine.SqlServer, RegistryDatabase.Value.Engine);
-        Assert.Equal(["0001_reg.sql", "0002_reg.sql", "0003_reg.sql"], RegistryDatabase.Value.Scripts.Select(script => script.FileName));
+        Assert.Equal(["0001_reg.sql", "0002_reg.sql", "0003_reg.sql", "0004_reg.sql"], RegistryDatabase.Value.Scripts.Select(script => script.FileName));
         Assert.Contains("collate Latin1_General_100_BIN2", RegistryDatabase.Value.Scripts[0].Sql);
     }
 }
