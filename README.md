@@ -95,7 +95,11 @@ The registry is one link of a chain, and not the first:
    they carry no snapshot.
 5. **Decide**: Access, on the actor, the space and the operation of each request.
 
-A sink that implements `IBatchRightsSink` too receives several persons at once, 500 at most: a role changed or a compartment
+A sink that implements `ISuspendingRightsSink` too suspends a compartment by the three methods of the projection of
+`Stellaegis.Access` 7.1.0 that do. Take it with an installation, which ends with `ProjectAllAsync()`: the compartments suspended
+until then are suspended in Access as well.
+
+A sink that implements `IBatchRightsSink` receives several persons at once, 500 at most: a role changed or a compartment
 resumed is then read and written by hundreds rather than one by one. Its two methods call those of the projection of
 `Stellaegis.Access` 7.1.0 that take several snapshots, and the host declares two more events on its bus, the
 `PersonsChangedEvent` of Access, to everyone, and `PersonsRightsChangedEvent`: undeclared, they fail the gesture once its rights are
@@ -263,7 +267,10 @@ hide the second behind the first.
 A person holds, in a compartment, the union of the operations of their compartment roles there — if they are a
 member, the compartment is active and they are; on the platform, the union of the operations of their platform
 roles — if they are active. A deactivated user and a suspended compartment keep their rows and lose their rights at
-the sink; reactivating and resuming project everything back. Terminating a compartment removes its memberships
+the sink; reactivating and resuming give them back. A sink that implements `ISuspendingRightsSink` keeps the rights of a
+compartment suspended and closes it: suspending and resuming cost the same whatever the number of members, and the rights of
+its clients, which the registry does not hold, stay. Another removes the compartment, and its members are projected again when
+it resumes — not its clients. Terminating a compartment removes its memberships
 from the registry as well, and its name stays taken. A role changed recomputes every holder.
 
 ### The second factor goes with the operation

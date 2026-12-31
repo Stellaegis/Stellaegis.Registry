@@ -197,6 +197,87 @@ public abstract class ProjectionTestsBase
     }
 
     [Fact]
+    public async Task A_sink_that_suspends_keeps_the_rights_of_a_compartment_suspended_and_what_changes_meanwhile()
+    {
+        var sink = new SuspendingSink();
+        using var host = await CreateHost(sink: sink).InstalledAsync(Ct);
+        await host.Memberships.AddAsync(Jane, Acme, By, Ct);
+        await host.Memberships.AssignRoleAsync(Jane, Acme, "reader", By, Ct);
+        sink.Clear();
+        host.Events.Events.Clear();
+
+        // Nothing removed, nothing projected; the events are the same as with another sink.
+        Assert.True((await host.Compartments.SuspendAsync(Acme, By, Ct)).IsSuccess);
+        Assert.Equal([Acme], sink.Suspended);
+        Assert.Empty(sink.Calls);
+        Assert.Empty(sink.Enters(Jane));
+        Assert.Contains(host.Events.Events, e => e is RightsChangedEvent { Subject: var s, Compartment: var c } && s == Jane && c == Acme);
+
+        // What changes meanwhile is projected whole: by person, and by the holders of a role.
+        Assert.True((await host.Memberships.AssignRoleAsync(Jane, Acme, "accountant", By, Ct)).IsSuccess);
+        Assert.Equal(Base("invoices.issue", "invoices.read", "items.read"), sink.Calls[^1].Values);
+        Assert.True((await host.Memberships.AddAsync(John, Acme, By, Ct)).IsSuccess);
+        Assert.Equal(["acme"], sink.Calls[^1].Values);
+        Assert.Empty(sink.Enters(John));
+        Assert.True((await host.Roles.UpdateAsync("reader", new RoleDefinition(RoleCategory.Business, "Reader", [On(ItemsRead)]), By, Ct)).IsSuccess);
+        Assert.Equal(new RightsSinkCall(RightsSinkCallKind.ReplaceUserGrants, Jane, Acme, Base("invoices.issue", "invoices.read", "items.read")), sink.Calls[^1]);
+
+        sink.Clear();
+        host.Events.Events.Clear();
+        Assert.True((await host.Compartments.ResumeAsync(Acme, By, Ct)).IsSuccess);
+        Assert.Empty(sink.Suspended);
+        Assert.Empty(sink.Calls);
+        Assert.Equal(["acme"], sink.Enters(Jane));
+        Assert.Equal(["acme"], sink.Enters(John));
+        Assert.Equal(2, host.Events.Events.Count(e => e is RightsChangedEvent));
+
+        // Terminated while suspended: removed, as ever.
+        await host.Compartments.SuspendAsync(Acme, By, Ct);
+        Assert.True((await host.Compartments.TerminateAsync(Acme, By, Ct)).IsSuccess);
+        Assert.Equal(RightsSinkCallKind.RemoveCompartment, Assert.Single(sink.Calls).Kind);
+        Assert.Empty(sink.Suspended);
+    }
+
+    [Fact]
+    public async Task A_compartment_removed_when_it_was_suspended_opens_nothing_before_it_resumes()
+    {
+        // The state an earlier version leaves: suspended in the registry, removed at the sink, which knows no suspension.
+        var sink = new SuspendingSink();
+        using var host = await CreateHost(sink: sink).InstalledAsync(Ct);
+        await host.Memberships.AddAsync(Jane, Acme, By, Ct);
+        await host.Memberships.AssignRoleAsync(Jane, Acme, "reader", By, Ct);
+        await host.Compartments.SuspendAsync(Acme, By, Ct);
+        sink.Suspended.Clear();
+        sink.Memberships.Clear();
+        sink.Clear();
+
+        // A change meanwhile projects nothing in it, and it resumes with everyone.
+        await host.Memberships.AssignRoleAsync(Jane, Acme, "accountant", By, Ct);
+        Assert.Empty(sink.Calls[^1].Values);
+        await host.Memberships.AddAsync(John, Acme, By, Ct);
+        Assert.Empty(sink.Enters(John));
+        Assert.True((await host.Compartments.ResumeAsync(Acme, By, Ct)).IsSuccess);
+        Assert.Equal(["acme"], sink.Enters(Jane));
+        Assert.Equal(["acme"], sink.Enters(John));
+        Assert.Contains(new RightsSinkCall(RightsSinkCallKind.ReplaceUserGrants, Jane, Acme, Base("invoices.issue", "invoices.read", "items.read")), sink.Calls);
+
+        // Or the projection of everyone, which an installation ends with, sets the suspension, and lifts one that is no longer.
+        await host.Compartments.CreateAsync(Globex, "Globex", By, Ct);
+        await host.Compartments.SuspendAsync(Acme, By, Ct);
+        sink.Suspended.Clear();
+        sink.Suspended.Add(Globex);
+        sink.Memberships.Clear();
+        await host.Services.GetRequiredService<IRightsProjection>().ProjectAllAsync(Ct);
+        Assert.Equal([Acme], sink.Suspended);
+        Assert.Equal("acme", sink.Memberships[Jane]);
+        Assert.Empty(sink.Enters(Jane));
+        sink.Clear();
+        await host.Compartments.ResumeAsync(Acme, By, Ct);
+        Assert.Empty(sink.Calls);
+        Assert.Equal(["acme"], sink.Enters(Jane));
+    }
+
+    [Fact]
     public async Task A_sink_of_several_persons_receives_by_batches_what_it_would_receive_one_by_one()
     {
         var sink = new BatchSink();

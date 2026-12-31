@@ -445,8 +445,11 @@ internal sealed class Compartments(
         if (current.Value.Status == CompartmentStatus.Suspended)
             return current;
         var record = current.Value with { Status = CompartmentStatus.Suspended, Audit = current.Value.Audit.ModifiedBy(actor, time.GetUtcNow()) };
+        if (projector.Suspends)
+            await projector.SuspendCompartmentAsync(compartment, cancellationToken).ConfigureAwait(false);
         await store.SaveAsync(record, cancellationToken).ConfigureAwait(false);
-        await projector.RemoveCompartmentAsync(compartment, cancellationToken).ConfigureAwait(false);
+        if (!projector.Suspends)
+            await projector.RemoveCompartmentAsync(compartment, cancellationToken).ConfigureAwait(false);
         await PublishAsync(record, actor, cancellationToken).ConfigureAwait(false);
         return Result.Success(record);
     }
@@ -461,7 +464,7 @@ internal sealed class Compartments(
             return current;
         var record = current.Value with { Status = CompartmentStatus.Active, Audit = current.Value.Audit.ModifiedBy(actor, time.GetUtcNow()) };
         await store.SaveAsync(record, cancellationToken).ConfigureAwait(false);
-        await projector.ProjectCompartmentAsync(compartment, cancellationToken).ConfigureAwait(false);
+        await projector.ResumeCompartmentAsync(compartment, cancellationToken).ConfigureAwait(false);
         await PublishAsync(record, actor, cancellationToken).ConfigureAwait(false);
         return Result.Success(record);
     }

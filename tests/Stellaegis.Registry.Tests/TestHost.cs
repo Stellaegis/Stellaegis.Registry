@@ -60,6 +60,59 @@ internal sealed class BatchSink : IBatchRightsSink
     public Task RemoveSubjectAsync(string subject, CancellationToken cancellationToken = default) => Task.CompletedTask;
 }
 
+/// <summary>A sink that suspends a compartment and keeps what it holds, as Access does.</summary>
+internal sealed class SuspendingSink : ISuspendingRightsSink
+{
+    private readonly RecordingRightsSink _recording = new();
+
+    public HashSet<Compartment> Suspended { get; } = [];
+
+    public Dictionary<string, string> Memberships { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>What was handed since the last <see cref="Clear"/>, suspensions aside.</summary>
+    public IReadOnlyList<RightsSinkCall> Calls => _recording.Calls;
+
+    public void Clear() => _recording.Clear();
+
+    /// <summary>The compartments the person enters: those projected but the suspended ones.</summary>
+    public IEnumerable<string> Enters(string subject)
+        => Memberships.GetValueOrDefault(subject, string.Empty).Split(' ', StringSplitOptions.RemoveEmptyEntries).Except(Suspended.Select(compartment => compartment.Value));
+
+    public Task SuspendCompartmentAsync(Compartment compartment, CancellationToken cancellationToken = default)
+    {
+        Suspended.Add(compartment);
+        return Task.CompletedTask;
+    }
+
+    public Task ResumeCompartmentAsync(Compartment compartment, CancellationToken cancellationToken = default)
+    {
+        Suspended.Remove(compartment);
+        return Task.CompletedTask;
+    }
+
+    public Task<bool> IsCompartmentSuspendedAsync(Compartment compartment, CancellationToken cancellationToken = default) => Task.FromResult(Suspended.Contains(compartment));
+
+    public Task ReplaceMembershipsAsync(string subject, IReadOnlyCollection<Compartment> compartments, CancellationToken cancellationToken = default)
+    {
+        Memberships[subject] = string.Join(' ', compartments);
+        return _recording.ReplaceMembershipsAsync(subject, compartments, cancellationToken);
+    }
+
+    public Task ReplaceUserGrantsAsync(string subject, Compartment compartment, IReadOnlyCollection<PermissionGrant> grants, CancellationToken cancellationToken = default)
+        => _recording.ReplaceUserGrantsAsync(subject, compartment, grants, cancellationToken);
+
+    public Task ReplaceAdminGrantsAsync(string subject, IReadOnlyCollection<PermissionGrant> grants, CancellationToken cancellationToken = default)
+        => _recording.ReplaceAdminGrantsAsync(subject, grants, cancellationToken);
+
+    public Task RemoveCompartmentAsync(Compartment compartment, CancellationToken cancellationToken = default)
+    {
+        Suspended.Remove(compartment);
+        return _recording.RemoveCompartmentAsync(compartment, cancellationToken);
+    }
+
+    public Task RemoveSubjectAsync(string subject, CancellationToken cancellationToken = default) => _recording.RemoveSubjectAsync(subject, cancellationToken);
+}
+
 /// <summary>The registry on its stores — in memory unless the caller registers others —, a recording sink and a capturing publisher.</summary>
 internal sealed class TestHost : IDisposable
 {

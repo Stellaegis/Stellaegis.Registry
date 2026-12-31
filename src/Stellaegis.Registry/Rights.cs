@@ -65,6 +65,27 @@ public interface IBatchRightsSink : IRightsSink
     Task ReplaceUserGrantsAsync(IReadOnlyCollection<PersonGrants> snapshots, CancellationToken cancellationToken = default);
 }
 
+/// <summary>
+/// A sink that suspends a compartment without removing what is projected in it: no one is admitted there until it resumes, and
+/// what the registry projects meanwhile is kept. Suspending and resuming then cost the same whatever the number of members. The
+/// host implements it with the projection of <c>Stellaegis.Access</c> 7.1.0 or later. With a sink that does not, a compartment
+/// suspended is removed, and its members are projected again when it resumes.
+/// </summary>
+public interface ISuspendingRightsSink : IRightsSink
+{
+    /// <summary>Suspends the compartment; nothing when it is suspended.</summary>
+    Task SuspendCompartmentAsync(Compartment compartment, CancellationToken cancellationToken = default);
+
+    /// <summary>Lifts the suspension of the compartment; nothing when it is not suspended.</summary>
+    Task ResumeCompartmentAsync(Compartment compartment, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Whether the compartment is suspended there. The registry asks before it projects a right in a compartment it holds as
+    /// suspended: one that was removed instead, by an earlier version, must receive nothing before it resumes.
+    /// </summary>
+    Task<bool> IsCompartmentSuspendedAsync(Compartment compartment, CancellationToken cancellationToken = default);
+}
+
 /// <summary>The sink of a host without a decision point: drops every snapshot, and says so once.</summary>
 public sealed class NullRightsSink(ILogger<NullRightsSink> logger) : IRightsSink
 {
@@ -204,7 +225,7 @@ internal sealed class RightsProjector(
     IEventPublisher publisher,
     TimeProvider time) : IRightsProjection
 {
-    /// <summary>The compartments the person is admitted in: those they are a member of and that are active, none when deactivated.</summary>
+    /// <summary>The compartments the person is admitted in: those they are a member of and that count, none when deactivated.</summary>
     public async Task ProjectMembershipsAsync(string subject, CancellationToken ct)
     {
         var admitted = new List<Compartment>();
@@ -213,7 +234,7 @@ internal sealed class RightsProjector(
             foreach (var membership in await memberships.ListByUserAsync(subject, ct).ConfigureAwait(false))
             {
                 var compartment = await compartments.GetAsync(membership.Compartment, ct).ConfigureAwait(false);
-                if (compartment is { Status: CompartmentStatus.Active })
+                if (await CountsAsync(compartment, ct).ConfigureAwait(false))
                     admitted.Add(membership.Compartment);
             }
         }
@@ -225,7 +246,7 @@ internal sealed class RightsProjector(
     {
         var permissions = new HashSet<Permission>();
         var record = await compartments.GetAsync(compartment, ct).ConfigureAwait(false);
-        if (record is { Status: CompartmentStatus.Active } && await IsActiveAsync(subject, ct).ConfigureAwait(false))
+        if (await CountsAsync(record, ct).ConfigureAwait(false) && await IsActiveAsync(subject, ct).ConfigureAwait(false))
         {
             var membership = (await memberships.ListByUserAsync(subject, ct).ConfigureAwait(false)).FirstOrDefault(m => m.Compartment == compartment);
             if (membership is not null)
@@ -296,6 +317,17 @@ internal sealed class RightsProjector(
     /// <inheritdoc/>
     public async Task<int> ProjectAllAsync(CancellationToken cancellationToken = default)
     {
+        // The suspensions first, so that a right written in a suspended compartment never opens it.
+        if (sink is ISuspendingRightsSink suspending)
+        {
+            foreach (var record in await compartments.ListAsync(cancellationToken).ConfigureAwait(false))
+            {
+                if (record.Status == CompartmentStatus.Suspended)
+                    await suspending.SuspendCompartmentAsync(record.Compartment, cancellationToken).ConfigureAwait(false);
+                else if (record.Status == CompartmentStatus.Active)
+                    await suspending.ResumeCompartmentAsync(record.Compartment, cancellationToken).ConfigureAwait(false);
+            }
+        }
         var all = await users.ListAsync(cancellationToken).ConfigureAwait(false);
         foreach (var user in all)
         {
@@ -319,9 +351,31 @@ internal sealed class RightsProjector(
         return (members, administrators);
     }
 
-    /// <summary>Every member of the compartment, once it resumes.</summary>
-    public async Task ProjectCompartmentAsync(Compartment compartment, CancellationToken ct)
+    /// <summary>Whether the sink closes a compartment without removing what it holds.</summary>
+    public bool Suspends => sink is ISuspendingRightsSink;
+
+    /// <summary>
+    /// The compartment admits no one until it resumes, and keeps what is projected in it. Only a sink that suspends takes it, and
+    /// before the registry records the suspension: what is projected in between counts in both states.
+    /// </summary>
+    public async Task SuspendCompartmentAsync(Compartment compartment, CancellationToken ct)
     {
+        await ((ISuspendingRightsSink)sink).SuspendCompartmentAsync(compartment, ct).ConfigureAwait(false);
+        await PublishMembersAsync(compartment, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The compartment resumes, once the registry has recorded it: its rights count again when the sink kept them, and every
+    /// member is projected otherwise.
+    /// </summary>
+    public async Task ResumeCompartmentAsync(Compartment compartment, CancellationToken ct)
+    {
+        if (sink is ISuspendingRightsSink suspending && await suspending.IsCompartmentSuspendedAsync(compartment, ct).ConfigureAwait(false))
+        {
+            await suspending.ResumeCompartmentAsync(compartment, ct).ConfigureAwait(false);
+            await PublishMembersAsync(compartment, ct).ConfigureAwait(false);
+            return;
+        }
         var members = await memberships.ListByCompartmentAsync(compartment, ct).ConfigureAwait(false);
         await ProjectPersonsAsync(members.Select(membership => (membership.Subject, compartment)), withMemberships: true, ct).ConfigureAwait(false);
     }
@@ -342,7 +396,12 @@ internal sealed class RightsProjector(
             var named = batch.Select(person => person.Compartment);
             if (withMemberships)
                 named = named.Concat(held.SelectMany(group => group).Select(membership => membership.Compartment));
-            var open = (await compartments.ListAsync(named.ToHashSet(), ct).ConfigureAwait(false)).Where(record => record.Status == CompartmentStatus.Active).Select(record => record.Compartment).ToHashSet();
+            var open = new HashSet<Compartment>();
+            foreach (var record in await compartments.ListAsync(named.ToHashSet(), ct).ConfigureAwait(false))
+            {
+                if (await CountsAsync(record, ct).ConfigureAwait(false))
+                    open.Add(record.Compartment);
+            }
             var permissions = (await roles.ListAsync(RoleScope.Compartment, ct).ConfigureAwait(false)).ToDictionary(role => role.Name, role => role.Permissions, StringComparer.Ordinal);
             var sensitive = (await catalog.ListAsync(ct).ConfigureAwait(false)).Where(entry => entry.RequiresSecondFactor).Select(entry => entry.Permission).ToHashSet();
 
@@ -409,6 +468,11 @@ internal sealed class RightsProjector(
     public async Task RemoveCompartmentAsync(Compartment compartment, CancellationToken ct)
     {
         await sink.RemoveCompartmentAsync(compartment, ct).ConfigureAwait(false);
+        await PublishMembersAsync(compartment, ct).ConfigureAwait(false);
+    }
+
+    private async Task PublishMembersAsync(Compartment compartment, CancellationToken ct)
+    {
         var members = await memberships.ListByCompartmentAsync(compartment, ct).ConfigureAwait(false);
         await PublishChangedAsync(members.Select(membership => (membership.Subject, compartment)), ct).ConfigureAwait(false);
     }
@@ -419,6 +483,14 @@ internal sealed class RightsProjector(
         await sink.RemoveSubjectAsync(subject, ct).ConfigureAwait(false);
         await publisher.PublishAsync(new RightsChangedEvent { OccurredAt = time.GetUtcNow(), Subject = subject, Compartment = null }, ct).ConfigureAwait(false);
     }
+
+    // What a compartment suspended at the sink receives counts once it resumes, and opens nothing before.
+    private async Task<bool> CountsAsync(CompartmentRecord? record, CancellationToken ct) => record?.Status switch
+    {
+        CompartmentStatus.Active => true,
+        CompartmentStatus.Suspended => sink is ISuspendingRightsSink suspending && await suspending.IsCompartmentSuspendedAsync(record.Compartment, ct).ConfigureAwait(false),
+        _ => false,
+    };
 
     private async Task<bool> IsActiveAsync(string subject, CancellationToken ct)
         => await users.GetAsync(subject, ct).ConfigureAwait(false) is { Status: UserStatus.Active };
