@@ -158,10 +158,10 @@ public sealed class SqlServerHostTests(SqlServerFixture database) : RegistryHost
 [Collection(SqlServerCollection.Name)]
 public sealed class SqlServerProjectionTests(SqlServerFixture database) : ProjectionTestsBase, IAsyncLifetime
 {
-    private protected override TestHost CreateHost(bool withSink = true)
+    private protected override TestHost CreateHost(bool withSink = true, IRightsSink? sink = null)
     {
         database.SkipWhenUnavailable();
-        return new TestHost(withSink, database.AddStores);
+        return new TestHost(withSink, database.AddStores, sink: sink);
     }
 
     /// <inheritdoc/>

@@ -84,6 +84,13 @@ internal sealed class SqlServerRegistryStore
         return await uow.Repo<CompartmentRepository>().ListAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    async Task<IReadOnlyList<CompartmentRecord>> ICompartmentStore.ListAsync(IReadOnlyCollection<Compartment> compartments, CancellationToken cancellationToken)
+    {
+        Guard.NotNull(compartments);
+        await using var uow = await _units.OpenAsync(cancellationToken).ConfigureAwait(false);
+        return await uow.Repo<CompartmentRepository>().ListAsync(compartments, cancellationToken).ConfigureAwait(false);
+    }
+
     async Task<CompartmentRecord?> ICompartmentStore.FindOwnedAsync(string subject, CancellationToken cancellationToken)
     {
         Guard.NotWhiteSpace(subject);
@@ -232,6 +239,13 @@ internal sealed class SqlServerRegistryStore
     {
         await using var uow = await _units.OpenAsync(cancellationToken).ConfigureAwait(false);
         return await uow.Repo<UserRepository>().ListAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    async Task<IReadOnlyList<UserRecord>> IUserStore.ListAsync(IReadOnlyCollection<string> subjects, CancellationToken cancellationToken)
+    {
+        Guard.NotNull(subjects);
+        await using var uow = await _units.OpenAsync(cancellationToken).ConfigureAwait(false);
+        return await uow.Repo<UserRepository>().ListAsync(subjects, cancellationToken).ConfigureAwait(false);
     }
 
     async Task<UserRecord?> IUserStore.FindByEmailAsync(string email, CancellationToken cancellationToken)
@@ -457,6 +471,13 @@ internal sealed class SqlServerRegistryStore
         Guard.NotWhiteSpace(subject);
         await using var uow = await _units.OpenAsync(cancellationToken).ConfigureAwait(false);
         return await uow.Repo<MembershipRepository>().ListAsync(subject: subject, compartment: null, role: null, cancellationToken).ConfigureAwait(false);
+    }
+
+    async Task<IReadOnlyList<Membership>> IMembershipStore.ListByUsersAsync(IReadOnlyCollection<string> subjects, CancellationToken cancellationToken)
+    {
+        Guard.NotNull(subjects);
+        await using var uow = await _units.OpenAsync(cancellationToken).ConfigureAwait(false);
+        return await uow.Repo<MembershipRepository>().ListAsync(subjects, cancellationToken).ConfigureAwait(false);
     }
 
     async Task<IReadOnlyList<Membership>> IMembershipStore.ListByCompartmentAsync(Compartment compartment, CancellationToken cancellationToken)

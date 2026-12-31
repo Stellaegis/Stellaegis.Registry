@@ -35,6 +35,36 @@ public interface IRightsSink
     Task RemoveSubjectAsync(string subject, CancellationToken cancellationToken = default);
 }
 
+/// <summary>The compartments a person is admitted in, all of them, among several persons handed at once.</summary>
+/// <param name="Subject">The person.</param>
+/// <param name="Compartments">The compartments; empty when they are admitted in none.</param>
+public sealed record PersonMemberships(string Subject, IReadOnlyCollection<Compartment> Compartments);
+
+/// <summary>The rights of a person in a compartment, all of them, among several persons handed at once.</summary>
+/// <param name="Subject">The person.</param>
+/// <param name="Compartment">The compartment.</param>
+/// <param name="Grants">The rights; empty when they hold none there.</param>
+public sealed record PersonGrants(string Subject, Compartment Compartment, IReadOnlyCollection<PermissionGrant> Grants);
+
+/// <summary>
+/// A sink that takes the snapshots of several persons at once, <see cref="MaxPersons"/> at most: a change that touches thousands
+/// of them, a role or a compartment that resumes, is written by hundreds rather than one by one. The host implements it with the projection of
+/// <c>Stellaegis.Access</c> 7.1.0 or later, which takes several too, and declares two events on its bus: the
+/// <c>PersonsChangedEvent</c> of Access, to everyone, and <see cref="PersonsRightsChangedEvent"/>. A sink that implements
+/// <see cref="IRightsSink"/> alone receives them one by one.
+/// </summary>
+public interface IBatchRightsSink : IRightsSink
+{
+    /// <summary>The most snapshots handed at once.</summary>
+    const int MaxPersons = 500;
+
+    /// <summary>Replaces the compartments each person is admitted in, all or none; each person comes once.</summary>
+    Task ReplaceMembershipsAsync(IReadOnlyCollection<PersonMemberships> snapshots, CancellationToken cancellationToken = default);
+
+    /// <summary>Replaces the rights of each person in the compartment named, all or none; each person comes once per compartment.</summary>
+    Task ReplaceUserGrantsAsync(IReadOnlyCollection<PersonGrants> snapshots, CancellationToken cancellationToken = default);
+}
+
 /// <summary>The sink of a host without a decision point: drops every snapshot, and says so once.</summary>
 public sealed class NullRightsSink(ILogger<NullRightsSink> logger) : IRightsSink
 {
@@ -232,8 +262,8 @@ internal sealed class RightsProjector(
     {
         if (role.Scope == RoleScope.Compartment)
         {
-            foreach (var membership in await memberships.ListByRoleAsync(role.Name, ct).ConfigureAwait(false))
-                await ProjectUserGrantsAsync(membership.Subject, membership.Compartment, ct).ConfigureAwait(false);
+            var holders = await memberships.ListByRoleAsync(role.Name, ct).ConfigureAwait(false);
+            await ProjectPersonsAsync(holders.Select(membership => (membership.Subject, membership.Compartment)), withMemberships: false, ct).ConfigureAwait(false);
         }
         else
         {
@@ -246,8 +276,7 @@ internal sealed class RightsProjector(
     public async Task ProjectHoldersAsync(IReadOnlyCollection<string> names, CancellationToken ct)
     {
         var (members, administrators) = await HoldersAsync(names, ct).ConfigureAwait(false);
-        foreach (var (subject, compartment) in members)
-            await ProjectUserGrantsAsync(subject, compartment, ct).ConfigureAwait(false);
+        await ProjectPersonsAsync(members, withMemberships: false, ct).ConfigureAwait(false);
         foreach (var subject in administrators)
             await ProjectAdminGrantsAsync(subject, ct).ConfigureAwait(false);
     }
@@ -293,19 +322,95 @@ internal sealed class RightsProjector(
     /// <summary>Every member of the compartment, once it resumes.</summary>
     public async Task ProjectCompartmentAsync(Compartment compartment, CancellationToken ct)
     {
-        foreach (var membership in await memberships.ListByCompartmentAsync(compartment, ct).ConfigureAwait(false))
+        var members = await memberships.ListByCompartmentAsync(compartment, ct).ConfigureAwait(false);
+        await ProjectPersonsAsync(members.Select(membership => (membership.Subject, compartment)), withMemberships: true, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The rights of each person in the compartment beside them, and the compartments they are admitted in when asked:
+    /// read and handed some hundreds at a time. Each batch reads everything it stands on anew, the roles included: what
+    /// another gesture changes meanwhile is overwritten by at most the batch under way.
+    /// </summary>
+    private async Task ProjectPersonsAsync(IEnumerable<(string Subject, Compartment Compartment)> persons, bool withMemberships, CancellationToken ct)
+    {
+        // By person: those of one person come in one batch, or in batches that follow.
+        foreach (var batch in persons.OrderBy(person => person.Subject, StringComparer.Ordinal).Chunk(IBatchRightsSink.MaxPersons))
         {
-            await ProjectMembershipsAsync(membership.Subject, ct).ConfigureAwait(false);
-            await ProjectUserGrantsAsync(membership.Subject, compartment, ct).ConfigureAwait(false);
+            var subjects = batch.Select(person => person.Subject).Distinct(StringComparer.Ordinal).ToList();
+            var held = (await memberships.ListByUsersAsync(subjects, ct).ConfigureAwait(false)).ToLookup(membership => membership.Subject, StringComparer.Ordinal);
+            var active = (await users.ListAsync(subjects, ct).ConfigureAwait(false)).Where(user => user.Status == UserStatus.Active).Select(user => user.Subject).ToHashSet(StringComparer.Ordinal);
+            var named = batch.Select(person => person.Compartment);
+            if (withMemberships)
+                named = named.Concat(held.SelectMany(group => group).Select(membership => membership.Compartment));
+            var open = (await compartments.ListAsync(named.ToHashSet(), ct).ConfigureAwait(false)).Where(record => record.Status == CompartmentStatus.Active).Select(record => record.Compartment).ToHashSet();
+            var permissions = (await roles.ListAsync(RoleScope.Compartment, ct).ConfigureAwait(false)).ToDictionary(role => role.Name, role => role.Permissions, StringComparer.Ordinal);
+            var sensitive = (await catalog.ListAsync(ct).ConfigureAwait(false)).Where(entry => entry.RequiresSecondFactor).Select(entry => entry.Permission).ToHashSet();
+
+            if (withMemberships)
+            {
+                await SendAsync([.. subjects.Select(subject => new PersonMemberships(subject,
+                    active.Contains(subject) ? [.. held[subject].Select(membership => membership.Compartment).Where(open.Contains)] : []))], ct).ConfigureAwait(false);
+            }
+
+            // Thousands of holders share a few sets of roles: the rights of each set are computed once.
+            var bySet = new Dictionary<string, IReadOnlyCollection<PermissionGrant>>(StringComparer.Ordinal);
+            var grants = new List<PersonGrants>(batch.Length);
+            foreach (var (subject, compartment) in batch)
+            {
+                var names = active.Contains(subject) && open.Contains(compartment)
+                    ? held[subject].FirstOrDefault(membership => membership.Compartment == compartment)?.Roles ?? []
+                    : [];
+                var key = string.Join(' ', names.Order(StringComparer.Ordinal));   // a role name holds no space
+                if (!bySet.TryGetValue(key, out var rights))
+                    bySet[key] = rights = Grants([.. names.SelectMany(name => permissions.TryGetValue(name, out var of) ? of : [])], sensitive.Contains);
+                grants.Add(new PersonGrants(subject, compartment, rights));
+            }
+            await SendAsync(grants, ct).ConfigureAwait(false);
+            await PublishChangedAsync(batch, ct).ConfigureAwait(false);
         }
+    }
+
+    private async Task SendAsync(List<PersonMemberships> snapshots, CancellationToken ct)
+    {
+        if (sink is IBatchRightsSink several)
+        {
+            await several.ReplaceMembershipsAsync(snapshots, ct).ConfigureAwait(false);
+            return;
+        }
+        foreach (var snapshot in snapshots)
+            await sink.ReplaceMembershipsAsync(snapshot.Subject, snapshot.Compartments, ct).ConfigureAwait(false);
+    }
+
+    private async Task SendAsync(List<PersonGrants> snapshots, CancellationToken ct)
+    {
+        if (sink is IBatchRightsSink several)
+        {
+            await several.ReplaceUserGrantsAsync(snapshots, ct).ConfigureAwait(false);
+            return;
+        }
+        foreach (var snapshot in snapshots)
+            await sink.ReplaceUserGrantsAsync(snapshot.Subject, snapshot.Compartment, snapshot.Grants, ct).ConfigureAwait(false);
+    }
+
+    // An event a person would overflow the queue of a bus, and take with it those the caches of decisions wait for.
+    private async Task PublishChangedAsync(IEnumerable<(string Subject, Compartment Compartment)> persons, CancellationToken ct)
+    {
+        if (sink is IBatchRightsSink)
+        {
+            foreach (var some in persons.Select(person => person.Subject).Distinct(StringComparer.Ordinal).Chunk(PersonsRightsChangedEvent.MaxSubjects))
+                await publisher.PublishAsync(new PersonsRightsChangedEvent { OccurredAt = time.GetUtcNow(), Subjects = some }, ct).ConfigureAwait(false);
+            return;
+        }
+        foreach (var (subject, compartment) in persons)
+            await publisher.PublishAsync(new RightsChangedEvent { OccurredAt = time.GetUtcNow(), Subject = subject, Compartment = compartment }, ct).ConfigureAwait(false);
     }
 
     /// <summary>The compartment is suspended or terminated: nothing granted in it any more.</summary>
     public async Task RemoveCompartmentAsync(Compartment compartment, CancellationToken ct)
     {
         await sink.RemoveCompartmentAsync(compartment, ct).ConfigureAwait(false);
-        foreach (var membership in await memberships.ListByCompartmentAsync(compartment, ct).ConfigureAwait(false))
-            await publisher.PublishAsync(new RightsChangedEvent { OccurredAt = time.GetUtcNow(), Subject = membership.Subject, Compartment = compartment }, ct).ConfigureAwait(false);
+        var members = await memberships.ListByCompartmentAsync(compartment, ct).ConfigureAwait(false);
+        await PublishChangedAsync(members.Select(membership => (membership.Subject, compartment)), ct).ConfigureAwait(false);
     }
 
     /// <summary>The person is deactivated: nothing granted to them any more, anywhere.</summary>

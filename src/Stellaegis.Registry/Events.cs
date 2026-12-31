@@ -162,6 +162,23 @@ public sealed record MembershipChangedEvent : IEvent
 }
 
 /// <summary>
+/// Published in place of a <see cref="RightsChangedEvent"/> a person, after the effective rights of several persons were
+/// recomputed at once, in a compartment or in several: a compartment suspended or resumed, a role changed. A host whose sink
+/// takes several persons at once, <see cref="IBatchRightsSink"/>, and no other, receives it: it declares it on its bus.
+/// </summary>
+public sealed record PersonsRightsChangedEvent : IEvent
+{
+    /// <summary>The most persons an event names; more take several events.</summary>
+    public const int MaxSubjects = 200;
+
+    /// <inheritdoc/>
+    public required DateTimeOffset OccurredAt { get; init; }
+
+    /// <summary>The persons whose rights changed, each once.</summary>
+    public required IReadOnlyList<string> Subjects { get; init; }
+}
+
+/// <summary>
 /// Published after the effective rights of a subject in a space were recomputed and handed to the sink. It carries
 /// no snapshot: the rights went through the port, deterministically; the event only says that they changed.
 /// </summary>

@@ -17,13 +17,56 @@ internal sealed class CapturingEventPublisher : IEventPublisher
     }
 }
 
+/// <summary>A sink that takes several persons at once, and keeps what each person holds after every call.</summary>
+internal sealed class BatchSink : IBatchRightsSink
+{
+    /// <summary>The number of snapshots of each call that handed several.</summary>
+    public List<int> Batches { get; } = [];
+
+    public Dictionary<string, string> Memberships { get; } = new(StringComparer.Ordinal);
+
+    public Dictionary<(string Subject, Compartment Compartment), string> Rights { get; } = [];
+
+    public Task ReplaceMembershipsAsync(IReadOnlyCollection<PersonMemberships> snapshots, CancellationToken cancellationToken = default)
+    {
+        Assert.Equal(snapshots.Count, snapshots.DistinctBy(snapshot => snapshot.Subject).Count());
+        Batches.Add(snapshots.Count);
+        return Task.WhenAll(snapshots.Select(snapshot => ReplaceMembershipsAsync(snapshot.Subject, snapshot.Compartments, cancellationToken)));
+    }
+
+    public Task ReplaceUserGrantsAsync(IReadOnlyCollection<PersonGrants> snapshots, CancellationToken cancellationToken = default)
+    {
+        Assert.Equal(snapshots.Count, snapshots.DistinctBy(snapshot => (snapshot.Subject, snapshot.Compartment)).Count());
+        Batches.Add(snapshots.Count);
+        return Task.WhenAll(snapshots.Select(snapshot => ReplaceUserGrantsAsync(snapshot.Subject, snapshot.Compartment, snapshot.Grants, cancellationToken)));
+    }
+
+    public Task ReplaceMembershipsAsync(string subject, IReadOnlyCollection<Compartment> compartments, CancellationToken cancellationToken = default)
+    {
+        Memberships[subject] = string.Join(' ', compartments);
+        return Task.CompletedTask;
+    }
+
+    public Task ReplaceUserGrantsAsync(string subject, Compartment compartment, IReadOnlyCollection<PermissionGrant> grants, CancellationToken cancellationToken = default)
+    {
+        Rights[(subject, compartment)] = string.Join(' ', grants);
+        return Task.CompletedTask;
+    }
+
+    public Task ReplaceAdminGrantsAsync(string subject, IReadOnlyCollection<PermissionGrant> grants, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+    public Task RemoveCompartmentAsync(Compartment compartment, CancellationToken cancellationToken = default) => Task.CompletedTask;
+
+    public Task RemoveSubjectAsync(string subject, CancellationToken cancellationToken = default) => Task.CompletedTask;
+}
+
 /// <summary>The registry on its stores — in memory unless the caller registers others —, a recording sink and a capturing publisher.</summary>
 internal sealed class TestHost : IDisposable
 {
     private readonly ServiceProvider _provider;
     private readonly IServiceScope _scope;
 
-    public TestHost(bool withSink = true, Action<IServiceCollection>? stores = null, Action<IServiceCollection>? configure = null)
+    public TestHost(bool withSink = true, Action<IServiceCollection>? stores = null, Action<IServiceCollection>? configure = null, IRightsSink? sink = null)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -34,7 +77,7 @@ internal sealed class TestHost : IDisposable
         else
             stores(services);
         if (withSink)
-            services.AddStellaegisRightsSink(Sink);
+            services.AddStellaegisRightsSink(sink ?? Sink);
         configure?.Invoke(services);
         _provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
         _scope = _provider.CreateScope();

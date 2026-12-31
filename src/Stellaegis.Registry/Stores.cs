@@ -12,6 +12,21 @@ public interface ICompartmentStore
     Task<IReadOnlyList<CompartmentRecord>> ListAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// The compartments among <paramref name="compartments"/>, a few hundred at most, in any order; one that is unknown is
+    /// left out. By default read one by one: an adapter reads them at once.
+    /// </summary>
+    async Task<IReadOnlyList<CompartmentRecord>> ListAsync(IReadOnlyCollection<Compartment> compartments, CancellationToken cancellationToken = default)
+    {
+        var found = new List<CompartmentRecord>(Guard.NotNull(compartments).Count);
+        foreach (var compartment in compartments)
+        {
+            if (await GetAsync(compartment, cancellationToken).ConfigureAwait(false) is { } record)
+                found.Add(record);
+        }
+        return found;
+    }
+
+    /// <summary>
     /// A compartment the user owns, the first by name, or <see langword="null"/>. By default it reads every compartment:
     /// an adapter answers it from an index.
     /// </summary>
@@ -59,6 +74,21 @@ public interface IUserStore
 
     /// <summary>Every user, by subject.</summary>
     Task<IReadOnlyList<UserRecord>> ListAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The users among <paramref name="subjects"/>, a few hundred at most, in any order; one that is unknown is left out. By
+    /// default read one by one: an adapter reads them at once.
+    /// </summary>
+    async Task<IReadOnlyList<UserRecord>> ListAsync(IReadOnlyCollection<string> subjects, CancellationToken cancellationToken = default)
+    {
+        var found = new List<UserRecord>(Guard.NotNull(subjects).Count);
+        foreach (var subject in subjects)
+        {
+            if (await GetAsync(subject, cancellationToken).ConfigureAwait(false) is { } user)
+                found.Add(user);
+        }
+        return found;
+    }
 
     /// <summary>The user whose e-mail is <paramref name="email"/>, compared without case, or <see langword="null"/>.</summary>
     Task<UserRecord?> FindByEmailAsync(string email, CancellationToken cancellationToken = default);
@@ -110,6 +140,18 @@ public interface IMembershipStore
 
     /// <summary>The memberships of the user, with their roles, by compartment.</summary>
     Task<IReadOnlyList<Membership>> ListByUserAsync(string subject, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The memberships of the users <paramref name="subjects"/>, a few hundred at most, with their roles, by user then by
+    /// compartment. By default read user by user: an adapter reads them at once.
+    /// </summary>
+    async Task<IReadOnlyList<Membership>> ListByUsersAsync(IReadOnlyCollection<string> subjects, CancellationToken cancellationToken = default)
+    {
+        var found = new List<Membership>();
+        foreach (var subject in Guard.NotNull(subjects).Order(StringComparer.Ordinal))
+            found.AddRange(await ListByUserAsync(subject, cancellationToken).ConfigureAwait(false));
+        return found;
+    }
 
     /// <summary>The members of the compartment, with their roles, by subject.</summary>
     Task<IReadOnlyList<Membership>> ListByCompartmentAsync(Compartment compartment, CancellationToken cancellationToken = default);

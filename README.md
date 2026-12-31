@@ -95,6 +95,12 @@ The registry is one link of a chain, and not the first:
    they carry no snapshot.
 5. **Decide**: Access, on the actor, the space and the operation of each request.
 
+A sink that implements `IBatchRightsSink` too receives several persons at once, 500 at most: a role changed or a compartment
+resumed is then read and written by hundreds rather than one by one. Its two methods call those of the projection of
+`Stellaegis.Access` 7.1.0 that take several snapshots, and the host declares two more events on its bus, the
+`PersonsChangedEvent` of Access, to everyone, and `PersonsRightsChangedEvent`: undeclared, they fail the gesture once its rights are
+written. A sink that implements `IRightsSink` alone receives them one by one, as before.
+
 ```csharp
 // The inventory of the company, an application of this host beside the base.
 var inventory = ApplicationManifest.Of("inventory", "Inventory", "1.0.0", [InventoryModule.Declaration]) with
@@ -493,7 +499,9 @@ by themselves; a right applied after a validation or an acceptance is granted by
 `MembershipChangedEvent`, `InvitationAcceptedEvent`, `ActProposedEvent`, `PendingActClosedEvent` — each with who
 made the change —, and `RightsChangedEvent` after the effective rights of a subject in a space were recomputed and
 handed to the sink. It carries no snapshot: the rights went through the port, deterministically; the event only
-says that they changed, for a cache of decisions apart to invalidate. Published through the `IEventPublisher` the
+says that they changed, for a cache of decisions apart to invalidate. A host whose sink takes several persons at once,
+`IBatchRightsSink`, receives `PersonsRightsChangedEvent` instead when a gesture touches the holders of a role or the members of a
+compartment, up to 200 persons each, and declares it on its bus. Published through the `IEventPublisher` the
 host registers, or nowhere.
 
 ## Options

@@ -155,6 +155,19 @@ internal sealed class CompartmentRepository(SqlConnection connection, Func<SqlTr
         return compartments;
     }
 
+    public async Task<IReadOnlyList<CompartmentRecord>> ListAsync(IReadOnlyCollection<Compartment> among, CancellationToken cancellationToken)
+    {
+        await using var command = new SqlCommand(
+            $"select {Columns}, owner_subject from reg.compartments where compartment in (select cast(value as nvarchar(63)) collate Latin1_General_100_BIN2 from openjson(@compartments))",
+            connection, transaction());
+        command.Parameters.Add("@compartments", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(among.Select(compartment => compartment.Value));
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        var compartments = new List<CompartmentRecord>(among.Count);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            compartments.Add(Read(reader));
+        return compartments;
+    }
+
     public async Task<CompartmentRecord?> FindOwnedAsync(string subject, CancellationToken cancellationToken)
     {
         await using var command = new SqlCommand(
@@ -351,6 +364,19 @@ internal sealed class UserRepository(SqlConnection connection, Func<SqlTransacti
             connection, transaction());
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         var users = new List<UserRecord>();
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            users.Add(Read(reader));
+        return users;
+    }
+
+    public async Task<IReadOnlyList<UserRecord>> ListAsync(IReadOnlyCollection<string> subjects, CancellationToken cancellationToken)
+    {
+        await using var command = new SqlCommand(
+            $"select {Columns} from reg.users where subject in (select cast(value as nvarchar(128)) collate Latin1_General_100_BIN2 from openjson(@subjects))",
+            connection, transaction());
+        command.Parameters.Add("@subjects", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(subjects);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        var users = new List<UserRecord>(subjects.Count);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             users.Add(Read(reader));
         return users;
@@ -723,6 +749,27 @@ internal sealed class MembershipRepository(SqlConnection connection, Func<SqlTra
         command.Parameters.Add("@subject", SqlDbType.NVarChar, Sizes.Text).Value = (object?)subject ?? DBNull.Value;
         command.Parameters.Add("@compartment", SqlDbType.NVarChar, Sizes.Text).Value = (object?)compartment ?? DBNull.Value;
         command.Parameters.Add("@role", SqlDbType.NVarChar, Sizes.Text).Value = (object?)role ?? DBNull.Value;
+        return await ReadAsync(command, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>The memberships of the users, with their roles.</summary>
+    public async Task<IReadOnlyList<Membership>> ListAsync(IReadOnlyCollection<string> subjects, CancellationToken cancellationToken)
+    {
+        await using var command = new SqlCommand(
+            """
+            select m.subject, m.compartment, m.granted_at, m.granted_by, r.role
+            from reg.memberships m
+            left join reg.member_roles r on r.subject = m.subject and r.compartment = m.compartment
+            where m.subject in (select cast(value as nvarchar(128)) collate Latin1_General_100_BIN2 from openjson(@subjects))
+            order by m.subject, m.compartment, r.role
+            """,
+            connection, transaction());
+        command.Parameters.Add("@subjects", SqlDbType.NVarChar, -1).Value = JsonSerializer.Serialize(subjects);
+        return await ReadAsync(command, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<IReadOnlyList<Membership>> ReadAsync(SqlCommand command, CancellationToken cancellationToken)
+    {
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         var rows = new List<(string Subject, string Compartment, DateTimeOffset GrantedAt, string GrantedBy, string? Role)>();
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))

@@ -20,6 +20,11 @@ The compartments, the users and the members of a compartment are read a page at 
   `POST search/compartments/lookup`.
 - **`IRegistrySearchStore`**, the port of these readings, which the three adapters implement. A host with stores of its own
   implements it to search; the rest runs without.
+- **`IBatchRightsSink`, a sink that takes several persons at once**, 500 at most, for the holders of a role changed and the
+  members of a compartment that resumes. A host that implements it, on `Stellaegis.Access` 7.1.0, declares two events on its
+  bus: `PersonsChangedEvent` of Access, and `PersonsRightsChangedEvent`, which it receives in place of a `RightsChangedEvent` a
+  person — a compartment of 10,000 members suspended or resumed published 10,000 of them. A sink that does not is called
+  one person at a time, and publishes as before.
 
 ### Changed
 
@@ -28,6 +33,9 @@ The compartments, the users and the members of a compartment are read a page at 
   engines, which writes the words of what is there: about twenty seconds for a hundred thousand users.
 - **A gesture on a person no longer reads every compartment** to know whether they own one: `ICompartmentStore.FindOwnedAsync`,
   answered from an index. A store of the host's own that does not implement it reads them all, as before.
+- **The holders of a role and the members of a compartment are read by hundreds** before their rights are computed, rather
+  than one by one: `IUserStore.ListAsync(subjects)`, `ICompartmentStore.ListAsync(compartments)`,
+  `IMembershipStore.ListByUsersAsync(subjects)`, which a store of the host's own may leave out.
 - ⚠ `GET search/members/{compartment}` answers the name and the e-mail of the members under `memberships.read` alone, as the
   invitations of the compartment did already: a role that holds it without `directory.read` — `application_manager` — reads
   who the members are.

@@ -112,10 +112,10 @@ public sealed class PostgreSqlHostTests(PostgreSqlFixture database) : RegistryHo
 [Collection(PostgreSqlCollection.Name)]
 public sealed class PostgreSqlProjectionTests(PostgreSqlFixture database) : ProjectionTestsBase, IAsyncLifetime
 {
-    private protected override TestHost CreateHost(bool withSink = true)
+    private protected override TestHost CreateHost(bool withSink = true, IRightsSink? sink = null)
     {
         database.SkipWhenUnavailable();
-        return new TestHost(withSink, database.AddStores);
+        return new TestHost(withSink, database.AddStores, sink: sink);
     }
 
     /// <inheritdoc/>

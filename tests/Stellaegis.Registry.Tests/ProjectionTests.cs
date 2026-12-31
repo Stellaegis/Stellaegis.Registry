@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Stellaegis.Primitives;
 using static Stellaegis.Registry.Tests.Fixtures;
 
@@ -12,7 +13,7 @@ public abstract class ProjectionTestsBase
     private protected static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     /// <summary>A host on the stores under test.</summary>
-    private protected abstract TestHost CreateHost(bool withSink = true);
+    private protected abstract TestHost CreateHost(bool withSink = true, IRightsSink? sink = null);
 
     [Fact]
     public async Task A_membership_added_projects_the_memberships_of_the_person()
@@ -196,6 +197,87 @@ public abstract class ProjectionTestsBase
     }
 
     [Fact]
+    public async Task A_sink_of_several_persons_receives_by_batches_what_it_would_receive_one_by_one()
+    {
+        var sink = new BatchSink();
+        using var host = await CreateHost(sink: sink).InstalledAsync(Ct);
+        var users = host.Services.GetRequiredService<IUserStore>();
+        var memberships = host.Services.GetRequiredService<IMembershipStore>();
+        var granted = new Stamp(host.Clock.GetUtcNow(), By);
+        var suspended = Compartment.Parse("initech");
+        await host.Compartments.CreateAsync(Globex, "Globex", By, Ct);
+        await host.Compartments.CreateAsync(suspended, "Initech", By, Ct);
+
+        // 520 members of Acme: one or two roles, some without any, in one, two or three compartments; one deactivated.
+        var persons = Enumerable.Range(1, 520).Select(number => $"{number:x32}").ToList();
+        await Parallel.ForAsync(0, persons.Count, new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = Ct }, async (i, _) =>
+        {
+            await users.SaveAsync(new UserRecord(persons[i], $"person{i}@acme.test", $"Person {i}", i == 7 ? UserStatus.Deactivated : UserStatus.Active, new Audit(granted, granted)), Ct);
+            await memberships.AddAsync(persons[i], Acme, granted, Ct);
+            if (i % 5 != 0)
+                await memberships.AssignRoleAsync(persons[i], Acme, "reader", granted, Ct);
+            if (i % 2 == 0)
+                await memberships.AssignRoleAsync(persons[i], Acme, "accountant", granted, Ct);
+            if (i % 50 == 1)
+                await memberships.AddAsync(persons[i], Globex, granted, Ct);
+            if (i % 50 == 1)
+                await memberships.AssignRoleAsync(persons[i], Globex, "reader", granted, Ct);
+            if (i % 100 == 1)
+                await memberships.AddAsync(persons[i], suspended, granted, Ct);
+        });
+        await host.Compartments.SuspendAsync(suspended, By, Ct);
+        host.Events.Events.Clear();
+
+        // Suspended, then resumed: 500 at a time, and an event for some hundreds of persons.
+        Assert.True((await host.Compartments.SuspendAsync(Acme, By, Ct)).IsSuccess);
+        Assert.Equal(persons, Told(host));
+        sink.Batches.Clear();
+        Assert.True((await host.Compartments.ResumeAsync(Acme, By, Ct)).IsSuccess);
+        Assert.Equal([500, 500, 20, 20], sink.Batches);
+        Assert.Equal(persons, Told(host));
+        Assert.Equal(520, sink.Memberships.Count);
+        Assert.Equal(520, sink.Rights.Count);
+        Assert.Equal("acme globex", sink.Memberships[persons[1]]);
+        Assert.Equal((string.Empty, string.Empty), (sink.Memberships[persons[7]], sink.Rights[(persons[7], Acme)]));
+        await AssertAsOneByOneAsync(host, sink, persons[..12]);   // among them, every case above
+
+        // A role changed: its holders alone, in every compartment.
+        sink.Batches.Clear();
+        Assert.True((await host.Roles.UpdateAsync("reader", new RoleDefinition(RoleCategory.Business, "Reader", [On(ItemsRead)]), By, Ct)).IsSuccess);
+        Assert.Equal([427], sink.Batches);
+        Assert.Equal(persons.Where((_, i) => i % 5 != 0), Told(host));
+        await AssertAsOneByOneAsync(host, sink, persons[..12]);   // among them, every case above
+    }
+
+    /// <summary>The persons the grouped events name since the last call, each event within its bound; no event a person.</summary>
+    private static List<string> Told(TestHost host)
+    {
+        var events = host.Events.Events.ToList();
+        host.Events.Events.Clear();
+        Assert.DoesNotContain(events, e => e is RightsChangedEvent);
+        var told = events.OfType<PersonsRightsChangedEvent>().ToList();
+        Assert.All(told, changed => Assert.InRange(changed.Subjects.Count, 1, PersonsRightsChangedEvent.MaxSubjects));
+        return [.. told.SelectMany(changed => changed.Subjects)];
+    }
+
+    /// <summary>What the sink holds is what the projection of each person alone gives.</summary>
+    private static async Task AssertAsOneByOneAsync(TestHost host, BatchSink sink, List<string> persons)
+    {
+        var (memberships, rights) = (sink.Memberships.ToDictionary(), sink.Rights.ToDictionary());
+        var projector = host.Services.GetRequiredService<RightsProjector>();
+        foreach (var person in persons)
+        {
+            await projector.ProjectMembershipsAsync(person, Ct);
+            await projector.ProjectUserGrantsAsync(person, Acme, Ct);
+        }
+        foreach (var (person, compartment) in rights.Keys.Where(key => key.Compartment != Acme).Take(2))
+            await projector.ProjectUserGrantsAsync(person, compartment, Ct);
+        Assert.Equal(sink.Memberships, memberships);
+        Assert.Equal(sink.Rights, rights);
+        host.Events.Events.Clear();
+    }
+
+    [Fact]
     public async Task A_membership_removed_projects_empty_rights_in_the_compartment()
     {
         using var host = await CreateHost().InstalledAsync(Ct);
@@ -225,5 +307,5 @@ public abstract class ProjectionTestsBase
 /// <summary>The scenarios on the in-memory stores.</summary>
 public sealed class InMemoryProjectionTests : ProjectionTestsBase
 {
-    private protected override TestHost CreateHost(bool withSink = true) => new(withSink);
+    private protected override TestHost CreateHost(bool withSink = true, IRightsSink? sink = null) => new(withSink, sink: sink);
 }

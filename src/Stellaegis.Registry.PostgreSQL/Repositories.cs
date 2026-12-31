@@ -138,6 +138,19 @@ internal sealed class CompartmentRepository(NpgsqlConnection connection, Func<Np
         return compartments;
     }
 
+    public async Task<IReadOnlyList<CompartmentRecord>> ListAsync(IReadOnlyCollection<Compartment> among, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            $"select {Columns}, owner_subject from reg.compartments where compartment = any(@compartments)",
+            connection, transaction());
+        command.Parameters.Add("compartments", NpgsqlDbType.Array | NpgsqlDbType.Text).Value = among.Select(compartment => compartment.Value).ToArray();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        var compartments = new List<CompartmentRecord>(among.Count);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            compartments.Add(Read(reader));
+        return compartments;
+    }
+
     public async Task<CompartmentRecord?> FindOwnedAsync(string subject, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(
@@ -326,6 +339,19 @@ internal sealed class UserRepository(NpgsqlConnection connection, Func<NpgsqlTra
             connection, transaction());
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         var users = new List<UserRecord>();
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            users.Add(Read(reader));
+        return users;
+    }
+
+    public async Task<IReadOnlyList<UserRecord>> ListAsync(IReadOnlyCollection<string> subjects, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            $"select {Columns} from reg.users where subject = any(@subjects)",
+            connection, transaction());
+        command.Parameters.Add("subjects", NpgsqlDbType.Array | NpgsqlDbType.Text).Value = subjects.ToArray();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        var users = new List<UserRecord>(subjects.Count);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             users.Add(Read(reader));
         return users;
@@ -663,6 +689,27 @@ internal sealed class MembershipRepository(NpgsqlConnection connection, Func<Npg
         command.Parameters.Add("subject", NpgsqlDbType.Text).Value = (object?)subject ?? DBNull.Value;
         command.Parameters.Add("compartment", NpgsqlDbType.Text).Value = (object?)compartment ?? DBNull.Value;
         command.Parameters.Add("role", NpgsqlDbType.Text).Value = (object?)role ?? DBNull.Value;
+        return await ReadAsync(command, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>The memberships of the users, with their roles.</summary>
+    public async Task<IReadOnlyList<Membership>> ListAsync(IReadOnlyCollection<string> subjects, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            """
+            select m.subject, m.compartment, m.granted_at, m.granted_by, r.role
+            from reg.memberships m
+            left join reg.member_roles r on r.subject = m.subject and r.compartment = m.compartment
+            where m.subject = any(@subjects)
+            order by m.subject, m.compartment, r.role
+            """,
+            connection, transaction());
+        command.Parameters.Add("subjects", NpgsqlDbType.Array | NpgsqlDbType.Text).Value = subjects.ToArray();
+        return await ReadAsync(command, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<IReadOnlyList<Membership>> ReadAsync(NpgsqlCommand command, CancellationToken cancellationToken)
+    {
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         var rows = new List<(string Subject, string Compartment, DateTimeOffset GrantedAt, string GrantedBy, string? Role)>();
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
