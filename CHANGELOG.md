@@ -5,7 +5,7 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [8.2.0] — 2026-12-31
 
 The compartments, the users and the members of a compartment are read a page at a time, and searched.
 
@@ -24,10 +24,10 @@ The compartments, the users and the members of a compartment are read a page at 
   Suspending and resuming take a tenth of a second for 10,000 members, where every right was removed, then computed and written
   again. ⚠ With a sink that does not implement it, a compartment that resumes still loses the rights of its clients: the
   registry projects those of persons only.
-- **`IBatchRightsSink`, a sink that takes several persons at once**, 500 at most, for the holders of a role changed. A host that implements it, on `Stellaegis.Access` 7.1.0, declares two events on its
-  bus: `PersonsChangedEvent` of Access, and `PersonsRightsChangedEvent`, which it receives in place of a `RightsChangedEvent` a
-  person — a compartment of 10,000 members suspended or resumed published 10,000 of them. A sink that does not is called
-  one person at a time, and publishes as before.
+- **`IBatchRightsSink`, a sink that takes several persons at once**, 500 at most, for the holders of a role changed. A host
+  that implements it, on `Stellaegis.Access` 7.1.0, declares two events on its bus: `PersonsChangedEvent` of Access, and
+  `PersonsRightsChangedEvent`, which it receives in place of a `RightsChangedEvent` a person. A sink that does not is
+  called one person at a time, and publishes as before.
 
 ### Changed
 
@@ -45,10 +45,20 @@ The compartments, the users and the members of a compartment are read a page at 
   invitations of the compartment did already: a role that holds it without `directory.read` — `application_manager` — reads
   who the members are.
 
+### Fixed
+
+- **A name or an address changed in Identity reaches the registry**, in the example host: no host copied them, and a person
+  was shown, and is now searched, by what they were when they registered. The bus reads the account again on
+  `UserProfileChangedEvent` and on `UserSecurityStampRenewedEvent`, and records it when it differs.
+
 ### Updating from 8.1.0
 
-Run the installation again, the hosts stopped: a host still on 8.1.0 writes no word for what it records meanwhile. Nothing
-changes in the code of a host.
+1. Run the installation again, the hosts stopped: a host still on 8.1.0 writes no word for what it records meanwhile.
+2. Copy the names and the addresses from Identity, as the bus of the example does. What changed before is copied at the next
+   change of the account.
+3. To suspend a compartment without removing its rights, and to project several persons at once, take `Stellaegis.Access` 7.1.0
+   and implement `ISuspendingRightsSink` and `IBatchRightsSink`, as the sink of the example does. Nothing else changes in the code
+   of a host.
 
 ## [8.1.0] — 2026-12-31
 

@@ -206,27 +206,46 @@ public static class Callers
 }
 
 /// <summary>
-/// Where the effective rights the registry computes go: the projection of Access, in the same process. One
-/// class, one line per method — the two ports have the same shape on purpose; each right carries whether its
-/// operation requires a second factor, which Access asks the session for. A host whose decision point runs apart
-/// implements the same five methods on the projection routes of Access.
+/// Where the effective rights the registry computes go: the projection of Access, in the same process. One class, a line or
+/// two per method — the ports have the same shape on purpose; each right carries whether its operation requires a second
+/// factor, which Access asks the session for. It takes several persons at once, for a role thousands hold, and suspends a
+/// compartment without removing its rights. A host whose decision point runs apart implements the same methods on the
+/// projection routes of Access.
 /// </summary>
-public sealed class AccessRightsSink(IAccessProjection projection) : IRightsSink
+public sealed class AccessRightsSink(IAccessProjection projection) : IBatchRightsSink, ISuspendingRightsSink
 {
     public Task ReplaceMembershipsAsync(string subject, IReadOnlyCollection<Compartment> compartments, CancellationToken cancellationToken = default)
         => projection.ReplaceMembershipsAsync(subject, compartments, cancellationToken);
 
+    public Task ReplaceMembershipsAsync(IReadOnlyCollection<PersonMemberships> snapshots, CancellationToken cancellationToken = default)
+        => projection.ReplaceMembershipsAsync([.. snapshots.Select(person => new MembershipSnapshot(person.Subject, person.Compartments))], cancellationToken);
+
     public Task ReplaceUserGrantsAsync(string subject, Compartment compartment, IReadOnlyCollection<PermissionGrant> grants, CancellationToken cancellationToken = default)
-        => projection.ReplaceUserGrantsAsync(subject, compartment, grants.Select(grant => new AccessGrant(grant.Permission, grant.RequiresSecondFactor)).ToList(), cancellationToken);
+        => projection.ReplaceUserGrantsAsync(subject, compartment, Granted(grants), cancellationToken);
+
+    public Task ReplaceUserGrantsAsync(IReadOnlyCollection<PersonGrants> snapshots, CancellationToken cancellationToken = default)
+        => projection.ReplaceUserGrantsAsync([.. snapshots.Select(person => new UserGrantSnapshot(person.Subject, person.Compartment, Granted(person.Grants)))], cancellationToken);
 
     public Task ReplaceAdminGrantsAsync(string subject, IReadOnlyCollection<PermissionGrant> grants, CancellationToken cancellationToken = default)
-        => projection.ReplaceAdminGrantsAsync(subject, grants.Select(grant => new AccessGrant(grant.Permission, grant.RequiresSecondFactor)).ToList(), cancellationToken);
+        => projection.ReplaceAdminGrantsAsync(subject, Granted(grants), cancellationToken);
+
+    public Task SuspendCompartmentAsync(Compartment compartment, CancellationToken cancellationToken = default)
+        => projection.SuspendCompartmentAsync(compartment, cancellationToken);
+
+    public Task ResumeCompartmentAsync(Compartment compartment, CancellationToken cancellationToken = default)
+        => projection.ResumeCompartmentAsync(compartment, cancellationToken);
+
+    public Task<bool> IsCompartmentSuspendedAsync(Compartment compartment, CancellationToken cancellationToken = default)
+        => projection.IsCompartmentSuspendedAsync(compartment, cancellationToken);
 
     public Task RemoveCompartmentAsync(Compartment compartment, CancellationToken cancellationToken = default)
         => projection.RemoveCompartmentAsync(compartment, cancellationToken);
 
     public Task RemoveSubjectAsync(string subject, CancellationToken cancellationToken = default)
         => projection.RemoveSubjectAsync(AccessSubject.Person(subject), cancellationToken);
+
+    private static List<AccessGrant> Granted(IReadOnlyCollection<PermissionGrant> grants)
+        => [.. grants.Select(grant => new AccessGrant(grant.Permission, grant.RequiresSecondFactor))];
 }
 
 /// <summary>
@@ -290,6 +309,7 @@ public sealed class LoggingMailer(ILogger<LoggingMailer> logger) : IIdentityMail
 /// offers explicit operations the host calls:
 /// <list type="bullet">
 ///   <item>an account registered in Identity is recorded in the registry's directory, by the person themselves;</item>
+///   <item>a name or an address changed in Identity is copied into the directory, where a member is looked for;</item>
 ///   <item>an account blocked is deactivated in the registry — which withdraws its rights from Access through the
 ///   sink —, refused by the admission at once, and every token the issuer gave it is revoked;</item>
 ///   <item>an account unblocked is reactivated and admitted again;</item>
@@ -332,9 +352,15 @@ public sealed class SampleEventPublisher(BlockedAccounts accounts, IServiceScope
                 using (var scope = scopes.CreateScope())
                     await scope.ServiceProvider.GetRequiredService<IUserDirectory>().ReactivateAsync(unblocked.UserUniqueId.ToString("N"), Identity, cancellationToken);
                 break;
+            case UserProfileChangedEvent changed:
+                using (var scope = scopes.CreateScope())
+                    await CopyAsync(scope.ServiceProvider, changed.UserUniqueId, cancellationToken);
+                break;
             case UserSecurityStampRenewedEvent renewed:
                 using (var scope = scopes.CreateScope())
                 {
+                    // Whatever the reason: a link that undoes a change of address resets the password too, and says so.
+                    await CopyAsync(scope.ServiceProvider, renewed.UserUniqueId, cancellationToken);
                     var subject = renewed.UserUniqueId.ToString("N");
                     var revoked = await scope.ServiceProvider.GetRequiredService<ITokenRevoker>().RevokeSubjectAsync(subject, cancellationToken);
                     logger.LogInformation("Security stamp of {Subject} renewed ({Reason}): {Count} token(s) revoked", subject, renewed.Reason, revoked);
@@ -342,6 +368,23 @@ public sealed class SampleEventPublisher(BlockedAccounts accounts, IServiceScope
                 break;
         }
         logger.LogInformation("Event {Event}", @event);
+    }
+
+    /// <summary>
+    /// Brings the name and the address the directory holds up to those of the account. The account is read rather than the
+    /// event: none carries a new address, and one that arrives late would write an old name.
+    /// </summary>
+    private async Task CopyAsync(IServiceProvider services, Guid account, CancellationToken cancellationToken)
+    {
+        var directory = services.GetRequiredService<IUserDirectory>();
+        var subject = account.ToString("N");
+        var known = await directory.GetAsync(subject, cancellationToken);
+        if (known.IsFailure || await services.GetRequiredService<IAuthUserStore>().GetByUniqueIdAsync(account, cancellationToken) is not { } user)
+            return;
+        if (known.Value.Email == user.Email && known.Value.DisplayName == user.DisplayName)
+            return;
+        await directory.RecordAsync(subject, user.Email, user.DisplayName, Identity, cancellationToken);
+        logger.LogInformation("Account {Subject}: name and address copied into the directory", subject);
     }
 }
 

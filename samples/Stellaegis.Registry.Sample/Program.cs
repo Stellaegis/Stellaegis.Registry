@@ -83,8 +83,8 @@ builder.Services.AddStellaegisAccessPolicies();
 
 // 4. The registry, on the same PostgreSQL (Stellaegis:Registry:PostgreSQL): the catalogue, the roles, the
 //    memberships, the owners, the operators, the acts waiting for their validation; its administration routes; and
-//    where the effective rights it computes go — the projection of Access, in process, through one adapter of five
-//    lines.
+//    where the effective rights it computes go — the projection of Access, in process, through one
+//    adapter.
 builder.Services.AddStellaegisRegistryPostgreSQL(builder.Configuration);
 builder.Services.AddStellaegisRegistryAdministration();   // also the rule on a person: Identity's gestures on an account ask it
 builder.Services.AddStellaegisRegistryIdentity();         // the ports of the accounts answered by the registry: the second person, the invitations

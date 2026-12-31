@@ -9,8 +9,9 @@ repository. The host has a module of its own, the inventory, and composes the fo
 `Stellaegis.Registry.Sample`, port 7131.
 
 The three other packages come from NuGet; the registry references none of them: the host wires the four together,
-in three places this example shows — the rights sink on the projection of Access (`AccessRightsSink`, five lines),
-the bus that records a registered account in the registry and applies a block (`SampleEventPublisher`), and the
+in three places this example shows — the rights sink on the projection of Access (`AccessRightsSink`),
+the bus that records a registered account in the registry, keeps its name and address there up to date and applies a block
+(`SampleEventPublisher`), and the
 actor read from the token for the compartmented routes (`Callers.PersonOrClient`).
 
 **Declare, install, grant, project, decide** — the whole chain, played below.
@@ -178,6 +179,16 @@ curl.exe -sk -X DELETE "$base/api/admin/registry/memberships/acme/$paul/roles/st
 curl.exe -sk "$base/api/items" -H "Authorization: Bearer $paulToken" -w "%{http_code}"
 curl.exe -sk -X DELETE "$base/api/admin/registry/memberships/acme/$paul" -H "Authorization: Bearer $admin"
 curl.exe -sk "$base/api/items" -H "Authorization: Bearer $paulToken" -w "%{http_code}"
+
+# The compartment suspended: nobody reads it, its owner neither (403, Access.NotMember). Resumed, everyone finds their
+# rights again, at once: Access kept them.
+curl.exe -sk -X POST "$base/api/admin/registry/compartments/acme/suspend" -H "Authorization: Bearer $admin"
+curl.exe -sk "$base/api/items" -H "Authorization: Bearer $admin" -w "%{http_code}"
+curl.exe -sk -X POST "$base/api/admin/registry/compartments/acme/resume" -H "Authorization: Bearer $admin"
+curl.exe -sk "$base/api/items" -H "Authorization: Bearer $admin"
+
+# Paul changes his name on /account, or his address: the directory follows, and he is found by it.
+curl.exe -sk "$base/api/admin/registry/search/users?search=paul" -H "Authorization: Bearer $admin"
 
 # The administrator purges the compartment from the platform (200) — an operator of the platform who is also a
 # member of a compartment is, in that compartment, in the situation of any member: they read it because they are.

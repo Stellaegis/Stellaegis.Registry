@@ -26,9 +26,10 @@ The library targets .NET 10 and is released under the MIT license.
 | `Stellaegis.Registry.AspNetCore` | The administration routes, each under its operation, decided in the shared space; the invitation routes; the rule on a person, the authorization of a `Subject` | `Stellaegis.Primitives.AspNetCore`, ASP.NET Core |
 | `Stellaegis.Registry.Identity` | The registry and `Stellaegis.Identity` composed: the ports of the accounts answered by the registry — the second person who approves a reset link handed over, the invitation an account accepts | `Stellaegis.Registry`, `Stellaegis.Identity` |
 
-The packages share one version. They started at the major version of Stellaegis.Primitives, 5; 8.1.0 runs on
-Primitives 6.2.0, and hands its rights to Access 7. `Stellaegis.Registry.Identity` is the one package that depends on another module of the family: a
-package of composition, the one place the registry and the accounts meet, so that no host copies the bridge.
+The packages share one version. They started at the major version of Stellaegis.Primitives, 5; 8.2.0 runs on
+Primitives 6.2.0, and hands its rights to Access 7, 7.1.0 for a sink that suspends or takes several persons at once.
+`Stellaegis.Registry.Identity` is the one package that depends on another module of the family: a package of composition,
+the one place the registry and the accounts meet, so that no host copies the bridge.
 
 ## A host, in full
 
@@ -44,8 +45,9 @@ builder.Services.AddStellaegisRegistryPostgreSQL(builder.Configuration);
 builder.Services.AddStellaegisRegistryAdministration();
 builder.Services.AddStellaegisRightsSink<AccessRightsSink>();
 
-// The bus of the host records a registered account in the registry's directory, by the person themselves, and
-// deactivates a blocked one — which withdraws its rights from Access through the sink.
+// The bus of the host records a registered account in the registry's directory, by the person themselves, copies there
+// a name or an address changed since, and deactivates a blocked one — which withdraws its rights from Access through
+// the sink.
 builder.Services.AddSingleton<IEventPublisher, SampleEventPublisher>();
 
 var app = builder.Build();
@@ -59,22 +61,35 @@ The adapter, the two ports having the same shape on purpose. Each grant says whe
 second factor, and Access, reading the `amr` of the session, refuses it without one:
 
 ```csharp
-public sealed class AccessRightsSink(IAccessProjection projection) : IRightsSink
+public sealed class AccessRightsSink(IAccessProjection projection) : IBatchRightsSink, ISuspendingRightsSink
 {
     public Task ReplaceMembershipsAsync(string subject, IReadOnlyCollection<Compartment> compartments, CancellationToken ct = default)
         => projection.ReplaceMembershipsAsync(subject, compartments, ct);
+    public Task ReplaceMembershipsAsync(IReadOnlyCollection<PersonMemberships> snapshots, CancellationToken ct = default)
+        => projection.ReplaceMembershipsAsync([.. snapshots.Select(person => new MembershipSnapshot(person.Subject, person.Compartments))], ct);
     public Task ReplaceUserGrantsAsync(string subject, Compartment compartment, IReadOnlyCollection<PermissionGrant> grants, CancellationToken ct = default)
-        => projection.ReplaceUserGrantsAsync(subject, compartment, grants.Select(grant => new AccessGrant(grant.Permission, grant.RequiresSecondFactor)).ToList(), ct);
+        => projection.ReplaceUserGrantsAsync(subject, compartment, Granted(grants), ct);
+    public Task ReplaceUserGrantsAsync(IReadOnlyCollection<PersonGrants> snapshots, CancellationToken ct = default)
+        => projection.ReplaceUserGrantsAsync([.. snapshots.Select(person => new UserGrantSnapshot(person.Subject, person.Compartment, Granted(person.Grants)))], ct);
     public Task ReplaceAdminGrantsAsync(string subject, IReadOnlyCollection<PermissionGrant> grants, CancellationToken ct = default)
-        => projection.ReplaceAdminGrantsAsync(subject, grants.Select(grant => new AccessGrant(grant.Permission, grant.RequiresSecondFactor)).ToList(), ct);
+        => projection.ReplaceAdminGrantsAsync(subject, Granted(grants), ct);
+    public Task SuspendCompartmentAsync(Compartment compartment, CancellationToken ct = default)
+        => projection.SuspendCompartmentAsync(compartment, ct);
+    public Task ResumeCompartmentAsync(Compartment compartment, CancellationToken ct = default)
+        => projection.ResumeCompartmentAsync(compartment, ct);
+    public Task<bool> IsCompartmentSuspendedAsync(Compartment compartment, CancellationToken ct = default)
+        => projection.IsCompartmentSuspendedAsync(compartment, ct);
     public Task RemoveCompartmentAsync(Compartment compartment, CancellationToken ct = default)
         => projection.RemoveCompartmentAsync(compartment, ct);
     public Task RemoveSubjectAsync(string subject, CancellationToken ct = default)
         => projection.RemoveSubjectAsync(AccessSubject.Person(subject), ct);
+
+    private static List<AccessGrant> Granted(IReadOnlyCollection<PermissionGrant> grants)
+        => [.. grants.Select(grant => new AccessGrant(grant.Permission, grant.RequiresSecondFactor))];
 }
 ```
 
-A host whose decision point runs in another process implements the same five methods on the projection routes of
+A host whose decision point runs in another process implements the same methods on the projection routes of
 Access. Without a sink registered, the snapshots go nowhere and a warning says so once.
 
 ## Declare, install, grant, project, decide
