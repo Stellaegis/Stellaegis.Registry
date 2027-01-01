@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Http;
 using Stellaegis.Primitives;
@@ -15,6 +16,20 @@ namespace Stellaegis.Registry.AspNetCore;
 internal static class Callers
 {
     private static readonly string[] ActorClaims = [ClaimTypes.NameIdentifier, "sub", "client_id"];
+
+    // amr as the token names it, or as ASP.NET Core maps it when it maps inbound claims; auth_time keeps its name.
+    private static readonly string[] MethodClaims = ["amr", "http://schemas.microsoft.com/claims/authnmethodsreferences"];
+
+    // The last second a DateTimeOffset holds, 9999-12-31T23:59:59Z.
+    private const long MaxSeconds = 253402300799;
+
+    /// <summary>What the session of the principal proves: its <c>auth_time</c>, in seconds since the epoch, and whether its <c>amr</c> holds <c>mfa</c> (RFC 8176).</summary>
+    public static SessionProof SessionOf(ClaimsPrincipal user)
+        => new(
+            long.TryParse(user.FindFirst("auth_time")?.Value, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) && seconds <= MaxSeconds
+                ? DateTimeOffset.FromUnixTimeSeconds(seconds)
+                : null,
+            MethodClaims.SelectMany(user.FindAll).Any(claim => claim.Value == "mfa"));
 
     /// <summary>The actor an authenticated principal names, or <see langword="null"/> — nobody authenticated, or no claim that is an actor.</summary>
     public static Actor? ActorOf(ClaimsPrincipal user)

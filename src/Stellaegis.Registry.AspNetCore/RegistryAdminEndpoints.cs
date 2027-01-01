@@ -43,7 +43,7 @@ namespace Stellaegis.Registry.AspNetCore;
 ///   <item><c>POST registry/search/compartments/lookup</c> — the compartments with those names, <c>compartments.read</c></item>
 ///   <item><c>GET registry/operators</c>, <c>GET registry/operators/{subject}</c> — <c>operators.read</c></item>
 ///   <item><c>PUT registry/operators/{subject}/roles/{role}</c> (202, an act to validate; 204 for the installation) — <c>operators.grant</c>; <c>DELETE …</c> — <c>operators.revoke</c></item>
-///   <item><c>GET registry/validations</c> — <c>operators.read</c>; <c>POST registry/validations/{id}/validate</c>, <c>…/reject</c> — <c>validations.decide</c>, never one's own act</item>
+///   <item><c>GET registry/validations</c> — <c>operators.read</c>; <c>POST registry/validations/{id}/validate</c>, <c>…/reject</c> — <c>validations.decide</c>; one's own act only while nobody else could validate it, signed in again</item>
 ///   <item><c>PUT registry/compartments/{compartment}/owner/rescue/{subject}</c> (202) — <c>ownership.rescue</c></item>
 /// </list>
 /// <para>
@@ -111,15 +111,22 @@ public static class RegistryAdminEndpoints
 
     private static void MapValidations(RouteGroupBuilder validations)
     {
-        validations.MapGet("/", async (IValidations service, CancellationToken ct) =>
-                Results.Ok((await service.ListAsync(ct)).Select(PendingActSummary.Of).ToArray()))
+        validations.MapGet("/", async (HttpContext http, IValidations service, CancellationToken ct) =>
+            {
+                // Reading asks for no actor: a caller that names none has proposed nothing.
+                var actor = Callers.ActorOf(http.User);
+                var summaries = new List<PendingActSummary>();
+                foreach (var act in await service.ListAsync(ct))
+                    summaries.Add(PendingActSummary.Of(act) with { MayValidateAlone = actor is not null && await service.MayValidateAloneAsync(act, actor, ct) });
+                return Results.Ok(summaries.ToArray());
+            })
             .WithMetadata(RegistryOperations.OperatorsRead)
             .Produces<PendingActSummary[]>(StatusCodes.Status200OK);
 
         validations.MapPost("/{id:guid}/validate", async (Guid id, HttpContext http, IValidations service, ILoggerFactory loggers, CancellationToken ct) =>
             {
                 Written(http, loggers, "validated act {Act}", id);
-                return (await service.ValidateAsync(id, Callers.ActorOf(http), ValidationChannel.Screen, ct)).ToHttpResult();
+                return (await service.ValidateAsync(id, Callers.ActorOf(http), ValidationChannel.Screen, Callers.SessionOf(http.User), ct)).ToHttpResult();
             })
             .WithMetadata(RegistryOperations.ValidationsDecide)
             .Produces(StatusCodes.Status204NoContent)

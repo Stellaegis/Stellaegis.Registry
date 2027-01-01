@@ -93,7 +93,8 @@ dotnet run -- validate <act-id> --reject  # refuses it
 ```
 
 Whoever stole a web access asks, and the act waits. Another person holding `validations.decide` could validate it
-on screen as well — `POST /api/admin/registry/validations/{id}/validate` —, never its author.
+on screen as well — `POST /api/admin/registry/validations/{id}/validate`. Its author validates it there only when nobody
+else could, within five minutes of signing in again with a second factor.
 
 ## Playing the chain
 

@@ -140,6 +140,9 @@ public static class RegistryErrors
     /// <summary>The code of <see cref="OwnAct"/>.</summary>
     public const string OwnActCode = "Act.Own";
 
+    /// <summary>The code of <see cref="SignInRequired"/>.</summary>
+    public const string SignInRequiredCode = "Act.SignInRequired";
+
     /// <summary>The code of <see cref="NotValidator"/>.</summary>
     public const string NotValidatorCode = "Act.NotValidator";
 
@@ -330,9 +333,13 @@ public static class RegistryErrors
     public static Error ActExpired()
         => Error.PreconditionFailed(ActExpiredCode, "The act lapsed unvalidated; propose it again.");
 
-    /// <summary>Nobody validates their own act on screen: the validate verb of the host is the other channel.</summary>
+    /// <summary>Nobody validates their own act on screen while somebody else can, nor ever a reset link handed over: the validate verb of the host is the other channel.</summary>
     public static Error OwnAct()
-        => Error.Forbidden(OwnActCode, "Nobody validates their own act on screen; the validate verb of the host is the other channel.");
+        => Error.Forbidden(OwnActCode, "Somebody else validates this act, not its author; the validate verb of the host is the other channel.");
+
+    /// <summary>Nobody else could validate the act: its author does, once signed in again for it (<see cref="SessionProof"/>).</summary>
+    public static Error SignInRequired()
+        => Error.Forbidden(SignInRequiredCode, $"Nobody else can validate this act: its author validates it within {SessionProof.Window.TotalMinutes:0} minutes of signing in again, with a second factor, after proposing it.");
 
     /// <summary>The author of the validation does not hold validations.decide by a platform role.</summary>
     public static Error NotValidator()

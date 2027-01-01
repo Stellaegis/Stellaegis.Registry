@@ -513,6 +513,35 @@ public sealed class AdminEndpointsTests
     }
 
     [Fact]
+    public async Task An_administrator_alone_is_told_to_sign_in_again_then_validates_their_own_act()
+    {
+        await using var app = await StartAsync(MapPerOperation);
+        using (var scope = app.Services.CreateScope())
+        {
+            var services = scope.ServiceProvider;
+            Assert.True((await services.GetRequiredService<IRoles>().CreateAsync("administrator", RoleScope.Platform, new RoleDefinition(RoleCategory.Administration, "Administrator",
+                [On(RegistryOperations.ValidationsDecide)], AssignableRoles.Every(CompartmentRoleSelector.All, allPlatform: true)), By, Ct)).IsSuccess);
+            Assert.True((await services.GetRequiredService<IOperators>().AssignAsync(John, "administrator", By, Ct)).IsSuccess);
+        }
+        const string validations = "/api/admin/registry/validations";
+        var john = app.ClientAs(John, Everything);
+        var proposed = await john.PutAsync($"/api/admin/registry/operators/{Jane}/roles/administrator", null, Ct);
+        var act = (await proposed.Content.ReadFromJsonAsync<PendingActSummary>(Ct))!;
+        Assert.Null(act.MayValidateAlone);
+
+        Assert.True((await john.GetFromJsonAsync<PendingActSummary[]>(validations, Ct))!.Single().MayValidateAlone);
+        Assert.False((await app.ClientAs(Jane, Everything).GetFromJsonAsync<PendingActSummary[]>(validations, Ct))!.Single().MayValidateAlone);
+        var refused = await john.PostAsync($"{validations}/{act.ActId}/validate", null, Ct);
+        Assert.Equal((HttpStatusCode.Forbidden, RegistryErrors.SignInRequiredCode), (refused.StatusCode, await refused.CodeOfAsync(Ct)));
+
+        // A sign-in is said to the second: this one is the second after the act.
+        john.DefaultRequestHeaders.Add(WebTestHost.HeaderAuthentication.SignedInHeader, (act.ProposedAt.ToUnixTimeSeconds() + 1).ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(HttpStatusCode.NoContent, (await john.PostAsync($"{validations}/{act.ActId}/validate", null, Ct)).StatusCode);
+        var closed = (await john.GetFromJsonAsync<PendingActSummary[]>(validations, Ct))!.Single();
+        Assert.Equal((John, John, false), (closed.ProposedBy, closed.ValidatedBy, closed.MayValidateAlone));
+    }
+
+    [Fact]
     public async Task What_a_role_would_hold_is_shown_to_whoever_validates_it()
     {
         await using var app = await StartAsync(MapPerOperation);

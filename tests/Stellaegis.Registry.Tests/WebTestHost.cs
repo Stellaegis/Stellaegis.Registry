@@ -18,7 +18,7 @@ namespace Stellaegis.Registry.Tests;
 /// <summary>
 /// A web host of the registry assembled in memory on the test server, with an authentication read from headers —
 /// <c>X-Actor</c> for the subject, <c>X-Grants</c> for the operations granted, or <c>Authorization: Bearer</c> with
-/// every operation granted, for a service — and one policy per operation, as a host with rights of its own has. A
+/// every operation granted, for a service; <c>X-Signed-In</c> for the <c>auth_time</c> of a session with a second factor — and one policy per operation, as a host with rights of its own has. A
 /// recording sink reads what every change projects.
 /// </summary>
 internal static class WebTestHost
@@ -89,6 +89,7 @@ internal static class WebTestHost
         public const string SchemeName = "Header";
         public const string ActorHeader = "X-Actor";
         public const string GrantsHeader = "X-Grants";
+        public const string SignedInHeader = "X-Signed-In";
         public const string GrantClaim = "grant";
 
         protected override Task<AuthenticateResult> HandleAuthenticateAsync()
@@ -112,6 +113,8 @@ internal static class WebTestHost
 
             var claims = new List<Claim> { new("sub", subject) };
             claims.AddRange(grants.Select(grant => new Claim(GrantClaim, grant)));
+            if (Request.Headers.TryGetValue(SignedInHeader, out var signedIn))
+                claims.AddRange([new Claim("auth_time", signedIn.ToString()), new Claim("amr", "pwd"), new Claim("amr", "mfa")]);
             var identity = new ClaimsIdentity(claims, SchemeName);
             return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), SchemeName)));
         }

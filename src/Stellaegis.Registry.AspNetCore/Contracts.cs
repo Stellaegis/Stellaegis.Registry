@@ -95,9 +95,14 @@ public sealed record ProposedInvitation(string Email, string[] Roles, string Del
 /// <param name="ConsumedAt">When its author spent it once validated, or <see langword="null"/>.</param>
 /// <param name="Definition">The role it proposes, or <see langword="null"/>.</param>
 /// <param name="Invitation">The invitation it proposes, or <see langword="null"/>.</param>
+/// <param name="MayValidateAlone">
+/// Whether the caller, its author, may validate it themselves once signed in again, nobody else being able to
+/// (<see cref="IValidations.MayValidateAloneAsync"/>); <see langword="null"/> when the route does not say: the list alone does.
+/// </param>
 public sealed record PendingActSummary(
     Guid ActId, string Kind, string? Subject, string? Role, string? Compartment, DateTimeOffset ProposedAt, string ProposedBy,
-    DateTimeOffset ExpiresAt, string? ValidatedBy, string? RejectedBy, DateTimeOffset? ConsumedAt, ProposedRole? Definition, ProposedInvitation? Invitation)
+    DateTimeOffset ExpiresAt, string? ValidatedBy, string? RejectedBy, DateTimeOffset? ConsumedAt, ProposedRole? Definition, ProposedInvitation? Invitation,
+    bool? MayValidateAlone = null)
 {
     internal static PendingActSummary Of(PendingAct act)
         => new(act.ActId, act.Kind switch

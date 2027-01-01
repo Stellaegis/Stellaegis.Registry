@@ -5,6 +5,37 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] — 8.3.0
+
+An administrator alone brings in the second one from the screens, without the console.
+
+### Added
+
+- **An author validates their own act on screen when nobody else could**, within five minutes of signing in again with a second
+  factor, after proposing it. Decided act by act, on who holds `validations.decide` and covers the act. The act then names the
+  same person in `proposed_by` and `validated_by`. A reset link handed over is excepted: it always waits for another person, or
+  for the console.
+- **`SessionProof`**, what the session of a person proves, and `IValidations.ValidateAsync(actId, actor, channel, session)`. The
+  route reads it from `auth_time` and `amr`.
+- **`Act.SignInRequired`**, 403: nobody else could validate the act, and its author has not signed in again for it.
+- **`mayValidateAlone`** on each act of `GET validations`, and `IValidations.MayValidateAloneAsync(act, actor)` in process.
+
+### Changed
+
+- ⚠ Until now, validating the act of the only administrator took access to the server. The password of that administrator and a
+  valid code are now enough. An administrator who holds every platform role can also remove the others, which takes effect at
+  once, then validate alone.
+
+### Fixed
+
+- **The author of an act is recognized whatever the format of their subject**, with or without hyphens. Only the exact text was
+  compared: an author whose token changed format could validate their own act.
+
+### Updating from 8.2.0
+
+Nothing changes in the code of a host, nor in the schema. The issuer puts `auth_time` and `amr` in the access token:
+`Stellaegis.Issuer` does so since 5.4.0. Without them, the author is refused as before, and the console remains.
+
 ## [8.2.0] — 2026-12-31
 
 The compartments, the users and the members of a compartment are read a page at a time, and searched.

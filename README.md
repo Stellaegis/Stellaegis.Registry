@@ -26,7 +26,7 @@ The library targets .NET 10 and is released under the MIT license.
 | `Stellaegis.Registry.AspNetCore` | The administration routes, each under its operation, decided in the shared space; the invitation routes; the rule on a person, the authorization of a `Subject` | `Stellaegis.Primitives.AspNetCore`, ASP.NET Core |
 | `Stellaegis.Registry.Identity` | The registry and `Stellaegis.Identity` composed: the ports of the accounts answered by the registry — the second person who approves a reset link handed over, the invitation an account accepts | `Stellaegis.Registry`, `Stellaegis.Identity` |
 
-The packages share one version. They started at the major version of Stellaegis.Primitives, 5; 8.2.0 runs on
+The packages share one version. They started at the major version of Stellaegis.Primitives, 5; 8.3.0 runs on
 Primitives 6.2.0, and hands its rights to Access 7, 7.1.0 for a sink that suspends or takes several persons at once.
 `Stellaegis.Registry.Identity` is the one package that depends on another module of the family: a package of composition,
 the one place the registry and the accounts meet, so that no host copies the bridge.
@@ -342,7 +342,7 @@ acceptance is no route of the administration: the pages of the accounts call `II
 (`Stellaegis.Identity` 6.1.0). The invitations never accepted are purged after their retention,
 `IInvitations.PurgeAsync(RegistryJobs.Purge)`, from the host's scheduler.
 
-**An operator is invited the same way, but for one thing: a second person decides before the link exists.**
+**An operator is invited the same way, but for one thing: the invitation is validated before its link exists.**
 `IInvitations.InviteOperatorAsync(email, roles, delivery, actor)` proposes platform roles for an address, an act of the
 kind `operator_invitation`. Nothing leaves until it is validated; whoever validates it reads the address and the roles. Then
 it is sent, or its author collects the link to hand over, once, `CollectOperatorLinkAsync`. The person who accepts holds the
@@ -361,18 +361,42 @@ by a person, they wait seven days in `reg.pending_acts` with no effect anywhere,
 act. Two channels validate one:
 
 - **the screen**: another person holding `validations.decide`, whose lists cover the platform role and who does not
-  hold the role redefined — never the author;
+  hold the role redefined. The author validates it only when nobody else could, as described below;
 - **the console**: the `validate` verb of the host, the same executable in a process apart, under the
   administration connection of the database, the actor the system account that runs it,
   `IValidations.ValidateAsync(actId, actor, ValidationChannel.Console)`. Whoever stole a web access asks, and the act
-  waits; the console may validate the act of the only operator.
+  waits; the console validates any act.
+
+**An administrator alone validates their own acts on screen, after signing in again.** The first administrator of an
+installation has nobody to validate the invitation of the second. The registry accepts their validation under three
+conditions:
+
+- nobody else could validate this act. The registry looks for another active person who holds `validations.decide` and whose
+  roles cover the act. A security manager cannot validate a `super_admin`: the only `super_admin` of a platform may therefore
+  validate the second one, even with a security manager beside them;
+- they signed in again after proposing the act, less than five minutes ago. The route reads `auth_time` in the token. A stolen
+  session is not enough, since it cannot sign in again;
+- that sign-in proved a second factor, `mfa` in the `amr` of the token.
+
+Until they sign in again, the route answers 403 with the code `Act.SignInRequired`. An application sends the person to the
+issuer with `prompt=login`, then validates. `GET validations` says for each act, in `mayValidateAlone`, whether its caller is in
+this situation. In process, `MayValidateAloneAsync(act, actor)` answers the same, and `ValidateAsync` takes a `SessionProof`. The
+act keeps the trace: `proposed_by` and `validated_by` name the same person.
+
+As soon as another person can validate the act, its author no longer can, and the route answers `Act.Own`. This person counts
+from the moment they hold the role, even if their account is not activated yet: the console remains for that interval.
+
+⚠ The rule protects against a stolen session. It does not protect against an administrator who holds every platform role, or
+against someone who has both their password and a valid code: removing a role takes effect at once, so they can remove the
+other administrators, then validate alone. Each of these acts is recorded under their name.
 
 The act is checked again when validated, and applied as if its author had done it then. Removing a platform role is
 immediate. The installation's acts wait for nothing.
 
 **A reset link handed over for an active account is such an act**, `hand_delivery`: in hand, the link gives its
 holder the account. `IValidations.ProposeHandDeliveryAsync(subject, actor)` proposes it — the actor must reach the
-person —; on screen, the validator must reach the person too; validated, it changes nothing here, and
+person —; on screen, the validator must reach the person too, and is never the author, even alone: the link would let them
+sign in as somebody else; validated, it changes nothing here, and
 `TryConsumeHandDeliveryAsync(actId, subject, actor)` spends it once, for its person and its author, before it lapses.
 `Stellaegis.Identity` asks it through its port `IHandDeliveryApprovals`, which `Stellaegis.Registry.Identity`
 implements.
@@ -442,7 +466,8 @@ process, `IRegistrySearch`.
 
 The operations of a role travel with their application, `[{ "application": "invoicing", "operation": "invoices.read" }]`, in
 the answers and in the bodies of `POST roles` and `PUT roles/{role}`. `GET validations` answers what each act would do: the
-definition of the role, the address and the roles of the operator invited.
+definition of the role, the address and the roles of the operator invited. It also says whether the caller, its author, may
+validate it alone, `mayValidateAlone`.
 
 `MapRegistryInvitationEndpoints()` maps the invitations apart, and refuses a host that could deliver none — no
 `IInvitationSender`, no `HandDelivery` declared — at startup:
@@ -462,7 +487,7 @@ A refusal of a service is answered as problem details with its code:
 | Status | Codes |
 | --- | --- |
 | 400 | `Role.ScopeMismatch`, `Role.NameInvalid`, `Role.AssignsPlatform`, `Role.NotHeld`, `Transfer.ToSelf`, `Invitation.EmailInvalid`, `Invitation.WithoutRole`, `Catalog.UnknownOperation`; a malformed name, `Registry.Invalid` |
-| 403 | `Role.HeldByAuthor`, `Role.NotAssignable`, `Role.OwnRoles`, `Role.Reserved`, `Owner.Untouchable`, `Owner.NotOwner`, `Transfer.NotRecipient`, `Invitation.HandDeliveryClosed`, `Act.Own`, `Act.NotValidator`, `Catalog.InstallationOnly` |
+| 403 | `Role.HeldByAuthor`, `Role.NotAssignable`, `Role.OwnRoles`, `Role.Reserved`, `Owner.Untouchable`, `Owner.NotOwner`, `Transfer.NotRecipient`, `Invitation.HandDeliveryClosed`, `Act.Own`, `Act.SignInRequired`, `Act.NotValidator`, `Catalog.InstallationOnly` |
 | 404 | `Compartment.NotFound`, `User.NotFound`, `Role.NotFound`, `Transfer.NotFound`, `Invitation.NotFound`, `Invitation.Invalid`, `Act.NotFound` |
 | 409 | `Compartment.Exists`, `Role.Exists`, `Role.NotDeclared`, `Owner.Seated`, `Invitation.AlreadyMember`, `Invitation.AlreadyOperator`, `Act.Pending` |
 | 412 | `Compartment.Terminated`, `Compartment.NotActive`, `User.Deactivated`, `Role.Declared`, `Role.InUse`, `Role.NamedAssignable`, `Membership.NotMember`, `Transfer.Expired`, `Transfer.Stale`, `Invitation.NoSender`, `Invitation.NotPending`, `Invitation.Stale`, `Act.NotValidated`, `Act.Closed`, `Act.Expired` |

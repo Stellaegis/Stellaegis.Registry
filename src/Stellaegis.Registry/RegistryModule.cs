@@ -113,7 +113,7 @@ public static class RegistryOperations
 
     /// <summary>
     /// Deciding on screen an act waiting — validating or rejecting the assignment of a platform role, the definition of
-    /// a role, the rescue of an ownership —, <c>validations.decide</c>: never one's own.
+    /// a role, the rescue of an ownership —, <c>validations.decide</c>: one's own only while nobody else could, signed in again.
     /// </summary>
     public static readonly Operation ValidationsDecide = new("validations", "decide", OperationKind.Write);
 

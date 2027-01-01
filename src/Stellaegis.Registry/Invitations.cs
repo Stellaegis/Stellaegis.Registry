@@ -173,8 +173,8 @@ public interface IInvitationStore
 /// address —; accepting checks everything again, all or nothing (Q3): the address of the account is the address
 /// invited, verified (Q2); the author is still active, still holds <c>invitations.send</c>, and may still assign
 /// every role; the compartment is still active. The membership and the roles then carry the author as their grantor.
-/// An operator is invited the same way, but for one thing: a platform role waits for a second person, and that person
-/// decides before the link exists (<see cref="InviteOperatorAsync"/>).
+/// An operator is invited the same way, but for one thing: a platform role waits for a validation, given
+/// before the link exists (<see cref="InviteOperatorAsync"/>).
 /// </summary>
 public interface IInvitations
 {
@@ -192,7 +192,7 @@ public interface IInvitations
     /// <summary>
     /// Invites an operator: <paramref name="roles"/>, one platform role at least, each in the author's lists, given to
     /// <paramref name="email"/>. Issued at once by the installation; proposed for a validation otherwise
-    /// (<see cref="IValidations"/>), where nothing leaves until a second person decided. Validated, it is sent, or its author
+    /// (<see cref="IValidations"/>), where nothing leaves until it is given. Validated, it is sent, or its author
     /// collects the link to hand over (<see cref="CollectOperatorLinkAsync"/>). The person who accepts holds the roles at
     /// once. An operator already is refused (<see cref="RegistryErrors.AlreadyOperator"/>).
     /// </summary>
@@ -470,7 +470,7 @@ internal sealed class Invitations(
         return Result.Success();
     }
 
-    // The second person decided before the link existed: the roles take effect at once.
+    // The validation was given before the link existed: the roles take effect at once.
     private async Task<Result> BecomeOperatorAsync(Invitation invitation, string subject, Actor author, CancellationToken cancellationToken)
     {
         foreach (var role in invitation.Roles)
