@@ -5,12 +5,20 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [8.3.1] — 2027-01-02
+
+The accounts it meets are those of Identity 10.
 
 ### Changed
 
 - **`Stellaegis.Registry.Identity` on `Stellaegis.Identity` 10.0.0**, which every host takes: what a stolen password could go past
-  is closed there. The example runs on it.
+  is closed there.
+- **The example on Identity 10.0.0 and on `Stellaegis.Issuer` 5.8.1**, whose resource servers refuse an identity token.
+
+### Updating from 8.3.0
+
+Nothing changes in the code of a host, nor in the schema. A host takes `Stellaegis.Identity` 10.0.0 and `Stellaegis.Issuer`
+5.8.1 at the same time.
 
 ## [8.3.0] — 2027-01-01
 

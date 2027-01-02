@@ -35,7 +35,7 @@
 
   <PropertyGroup>
     <!-- Versioning -->
-    <VersionPrefix>8.3.0</VersionPrefix>
+    <VersionPrefix>8.3.1</VersionPrefix>
     <VersionSuffix Condition="'$(Configuration)' == 'Debug'">dev</VersionSuffix>
   </PropertyGroup>
 

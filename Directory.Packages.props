@@ -14,10 +14,10 @@
     <PackageVersion Include="Stellaegis.Identity.PostgreSQL" Version="10.0.0" />
     <PackageVersion Include="Stellaegis.Identity.AspNetCore" Version="10.0.0" />
     <PackageVersion Include="Stellaegis.Identity.Server" Version="10.0.0" />
-    <PackageVersion Include="Stellaegis.Issuer" Version="5.6.0" />
-    <PackageVersion Include="Stellaegis.Issuer.PostgreSQL" Version="5.6.0" />
-    <PackageVersion Include="Stellaegis.Issuer.Client" Version="5.6.0" />
-    <PackageVersion Include="Stellaegis.Issuer.Server" Version="5.6.0" />
+    <PackageVersion Include="Stellaegis.Issuer" Version="5.8.1" />
+    <PackageVersion Include="Stellaegis.Issuer.PostgreSQL" Version="5.8.1" />
+    <PackageVersion Include="Stellaegis.Issuer.Client" Version="5.8.1" />
+    <PackageVersion Include="Stellaegis.Issuer.Server" Version="5.8.1" />
     <PackageVersion Include="Stellaegis.Access" Version="7.1.0" />
     <PackageVersion Include="Stellaegis.Access.PostgreSQL" Version="7.1.0" />
     <PackageVersion Include="Stellaegis.Access.AspNetCore" Version="7.1.0" />
