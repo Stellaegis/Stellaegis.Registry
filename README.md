@@ -572,9 +572,15 @@ the installation and the verification; the routes on the test server under their
 
 The database tests take the servers named by `STELLAEGIS_TEST_POSTGRESQL` and `STELLAEGIS_TEST_SQLSERVER`, and are
 skipped without them. On SQL Server they create their database and drop it, and run as a user without login, by
-`EXECUTE AS USER`, so that an instance accepting integrated security only runs them. The publishing workflow runs
-them against two containers, and fails on any test skipped. `STELLAEGIS_TEST_PART` ends the name of the SQL Server database: the
+`EXECUTE AS USER`, so that an instance accepting integrated security only runs them. On GitHub, every commit on
+`main`, every pull request and every publication runs them against two containers, and fails on any test skipped.
+`STELLAEGIS_TEST_PART` ends the name of the SQL Server database: the
 classes of that engine may then run in several processes at once, each with a database of its own.
+
+## Security
+
+Report a vulnerability in private, as [the security policy](https://github.com/Stellaegis/Stellaegis.Registry/security/policy) says,
+and not in a public issue.
 
 ## License
 
